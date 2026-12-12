@@ -59,7 +59,7 @@ def main():
                 '<div class="osai-home"><h2>OSAI Defense on Rocket.Chat</h2>'
                 "<p>Public channels can be read without an account. To post, sign in with your OSAI Defense account: "
                 "the same account as the website, the forum &amp; wiki, and chat.</p>"
-                f'<div class="osai-links"><a href="/public/">Read public channels</a><a href="/channel/general">Open #general</a><a href="/directory/channels">All channels</a>{links}</div></div>'),
+                f'<div class="osai-links"><a href="/public/" target="_blank" rel="noopener">Read public channels</a><a href="/channel/general">Open #general</a><a href="/directory/channels">All channels</a>{links}</div></div>'),
             "Layout_Home_Custom_Block_Visible": True,
         }
         # Stock custom scripts (Layout > Custom Scripts) owned by osai/sso.
