@@ -24,7 +24,7 @@ def main():
     www, forum, chat = (html.escape(origins[k].rstrip("/"), quote=True) for k in ("OSAI_WWW_URL", "OSAI_FORUM_URL", "OSAI_CHAT_URL"))
     auth = {}
 
-    def call(path, body=None, files=None, fields=None, method="POST"):
+    def call(path, body=None, files=None, fields=None, method="POST", missing_ok=False):
         headers, data = dict(auth), None
         if files:
             boundary = uuid.uuid4().hex
@@ -42,6 +42,8 @@ def main():
                 raw = r.read()
                 return json.loads(raw) if raw.strip() else {}
         except urllib.error.HTTPError as e:
+            if missing_ok and e.code in (400, 404):
+                return None
             raise SystemExit(f"{method} {path.split('?')[0]}: HTTP {e.code} {e.read()[:300]!r}")
 
     me = call("login", {"user": secrets["ADMIN_USERNAME"], "password": secrets["ADMIN_PASS"]})["data"]
@@ -73,9 +75,9 @@ def main():
         # Profile-sync service user: built-in bot role (custom roles are Premium-only), which gets exactly the two
         # permissions the sync needs. The adapter only touches users it linked to a Mattermost account.
         sync_user, sync_pw = secrets["OSAI_ROCKET_SYNC_USER"], secrets["OSAI_ROCKET_SYNC_PASSWORD"]
-        found = call("users.list?query=" + urllib.parse.quote(json.dumps({"username": sync_user})), method="GET")["users"]
-        if found:
-            call("users.update", {"userId": found[0]["_id"], "data": {"password": sync_pw, "roles": ["bot"], "active": True}})
+        info = call("users.info?username=" + urllib.parse.quote(sync_user), method="GET", missing_ok=True)
+        if info:  # created on an earlier install; its password never changes (stock forbids password edits here)
+            call("users.update", {"userId": info["user"]["_id"], "data": {"roles": ["bot"], "active": True}})
         else:
             call("users.create", {"username": sync_user, "name": "OSAI profile sync", "email": f"{sync_user}@osai-sync.invalid",
                                   "password": sync_pw, "roles": ["bot"], "verified": True, "joinDefaultChannels": False,
