@@ -1,0 +1,6 @@
+FROM docker.io/library/python:3.13-slim-bookworm@sha256:1284ed9f6807edb3fb05db99bce501971395b964ea445bc6d19d4eb5712ffeb6
+WORKDIR /app
+RUN pip install --no-cache-dir pymongo==4.16.0 dnspython==2.9.2
+COPY reader.py reader.css return.js ./
+EXPOSE 3100
+CMD ["python", "-u", "reader.py"]
