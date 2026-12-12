@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Seed the Rocket.Chat bench with synthetic content (idempotent: skips if the seed marker exists).
 
-Usage on mgmweb: sudo cat /var/lib/osairocket/secrets/bench-app.env | python3 -I seed_bench.py http://127.0.0.1:18874
+Usage on the bench host: sudo cat /var/lib/osairocket/secrets/bench-app.env | python3 -I seed_bench.py http://127.0.0.1:18874
 Reads ADMIN_PASS from stdin; never prints it.
 """
 import json

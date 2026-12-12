@@ -1,29 +1,40 @@
 #!/bin/sh
-# Install or update the OSAI Rocket.Chat stack on mgmweb: rootless Podman under system user osairocket.
+# Install or update the OSAI Rocket.Chat stack: rootless Podman under system user osairocket. See osai/README.md.
 # One pod: MongoDB (single-node replica set), stock Rocket.Chat, the public reader (osai/public-reader) and
 # the Mattermost OAuth adapter (osai/sso). App, adapter and reader publish on loopback only; Mongo has no host port.
-# Usage (as ds, from a clean checkout of origin/main for prod): osai/deploy/install.sh bench|prod
+# Usage (as a sudo-capable admin, from a clean checkout):
+#   OSAI_SSO_ENV=<0600 file from the chat operator> [OSAI_SITE_ENV=<origins file>] [OSAI_CHAT_LOOPBACK_PORT=<port>] \
+#     osai/deploy/install.sh bench|prod
+# OSAI_SITE_ENV defaults to osai/deploy/env/<bench|prod>.env. OSAI_CHAT_LOOPBACK_PORT: only when Mattermost runs on
+# this host and OSAI_CHAT_BACKEND_URL points at its loopback port.
 # Bench only: OSAI_BENCH_CA=<bench edge certificate> (Rocket.Chat must trust it for its own OAuth calls).
 # Secrets are generated into /var/lib/osairocket/secrets (0600, osairocket) and never printed.
 set -eu
 env=${1:?bench or prod}
 case "$env" in
-  bench) app_port=18874 adapter_port=18875 reader_port=18876 edge_port=18443 mm_port=18872 sso_dir=/home/ds/osai-sso/bench ;;
-  prod)  app_port=8874  adapter_port=8875  reader_port=8876  edge_port=443   mm_port=8872  sso_dir=/home/ds/osai-sso ;;
+  bench) app_port=18874 adapter_port=18875 reader_port=18876 ;;
+  prod)  app_port=8874  adapter_port=8875  reader_port=8876 ;;
   *) echo "usage: $0 bench|prod" >&2; exit 2 ;;
 esac
+sso_env=${OSAI_SSO_ENV:?set OSAI_SSO_ENV to the file the chat operator gave you (see osai/README.md)}
 here=$(cd "$(dirname "$0")" && pwd)
 osai=$(cd "$here/.." && pwd)
+site_env=${OSAI_SITE_ENV:-$here/env/$env.env}
 . "$here/VERSIONS"
-. "$here/env/$env.env"  # ROOT_URL and the four site origins (no secrets)
+. "$site_env"  # ROOT_URL and the four site origins (no secrets)
 user=osairocket
 home=/var/lib/$user
-host=osai-defense-rocket.zapto.org
+# Rocket.Chat's own host and the port of the edge serving it, from ROOT_URL (https://host[:port]).
+host=$(printf '%s' "$ROOT_URL" | sed -nE 's#^https://([a-z0-9.-]+)(:[0-9]+)?/?$#\1#p')
+[ -n "$host" ] || { echo "ROOT_URL must be https://host[:port] in $site_env" >&2; exit 2; }
+edge_port=$(printf '%s' "$ROOT_URL" | sed -nE 's#^https://[^:/]+:([0-9]+)/?$#\1#p')
+edge_port=${edge_port:-443}
+forward="-T,$edge_port${OSAI_CHAT_LOOPBACK_PORT:+,-T,$OSAI_CHAT_LOOPBACK_PORT}"
 cd /
 
 # System user with its own subordinate ids and a lingering systemd --user.
 if ! id "$user" >/dev/null 2>&1; then
-  sudo useradd --system --home-dir "$home" --create-home --shell /usr/bin/nologin "$user"
+  sudo useradd --system --home-dir "$home" --create-home --shell "$(command -v nologin || echo /usr/sbin/nologin)" "$user"
 fi
 if ! grep -q "^$user:" /etc/subuid; then
   last=$(cut -d: -f2,3 /etc/subuid /etc/subgid | awk -F: '{e=$1+$2; if (e>m) m=e} END {print m+0}')
@@ -38,7 +49,8 @@ asuser() { sudo -u "$user" XDG_RUNTIME_DIR="/run/user/$uid" sh -c "cd $home && $
 
 # Settings (no secrets) and code: copied from the checkout.
 sudo install -d -o "$user" -g "$user" -m 0755 "$home/deploy/$env" "$home/build"
-sudo install -o "$user" -g "$user" -m 0644 "$here/env/common.env" "$here/env/sso.env" "$here/env/$env.env" "$home/deploy/$env/"
+sudo install -o "$user" -g "$user" -m 0644 "$here/env/common.env" "$here/env/sso.env" "$home/deploy/$env/"
+sudo install -o "$user" -g "$user" -m 0644 "$site_env" "$home/deploy/$env/$env.env"
 # Bench edge certificate: Rocket.Chat calls its own origin (OAuth token/identity) through the bench edge.
 app_ca=""
 if [ "$env" = bench ]; then
@@ -81,9 +93,9 @@ fi
 app_sso="$s/$env-app-sso.env"
 { sudo sed -n -e 's/^OSAI_ROCKET_CLIENT_ID=/Accounts_OAuth_Custom_Osai_id=/p' -e 's/^OSAI_ROCKET_CLIENT_SECRET=/Accounts_OAuth_Custom_Osai_secret=/p' "$client"
   echo "Accounts_OAuth_Custom_Osai_url=$ROOT_URL"; } | secret_file "$app_sso"
-# Mattermost client credentials stay in the adapter only (made by the Mattermost provisioner, owned by ds).
+# Mattermost client credentials (from the chat operator) stay in the adapter only.
 adapter="$s/$env-adapter.env"
-secret_file "$adapter" < "$sso_dir/rocket.env"
+secret_file "$adapter" < "$sso_env"
 
 # Quadlet units.
 q="$home/.config/containers/systemd"
@@ -92,14 +104,14 @@ put() { sudo install -o "$user" -g "$user" -m 0644 /dev/stdin "$q/$1"; }
 put "osairocket-$env.pod" <<EOF
 # OSAI Rocket.Chat ($env): app 127.0.0.1:$app_port, adapter :$adapter_port, reader :$reader_port; Mongo stays inside.
 # Rocket.Chat calls its own public origin server-side (OAuth token/identity): the name resolves to the pod's
-# loopback and pasta forwards that port to the host's edge (-T $edge_port). The adapter reaches Mattermost on
-# the host's loopback the same way (-T $mm_port).
+# loopback and pasta forwards that port to the host's edge (-T $edge_port). A co-hosted Mattermost is reached
+# on the host's loopback the same way (OSAI_CHAT_LOOPBACK_PORT).
 [Unit]
 Description=OSAI Rocket.Chat $env pod
 
 [Pod]
 PodName=osairocket-$env
-Network=pasta:-T,$edge_port,-T,$mm_port
+Network=pasta:$forward
 PublishPort=127.0.0.1:$app_port:3000
 PublishPort=127.0.0.1:$adapter_port:3200
 PublishPort=127.0.0.1:$reader_port:3100
@@ -248,7 +260,7 @@ done
 [ -n "$up" ] || { echo "osairocket-$env did not answer /api/info within 10 minutes" >&2; exit 1; }
 
 # Look, sync user and login scripts (needs the app up), then the adapter (needs the sync user).
-sudo cat "$app" "$client" | python3 -I "$here/provision.py" "http://127.0.0.1:$app_port" "$here/env/$env.env" "$osai/theme" "$osai/sso"
+sudo cat "$app" "$client" | python3 -I "$here/provision.py" "http://127.0.0.1:$app_port" "$site_env" "$osai/theme" "$osai/sso"
 asuser "systemctl --user restart osairocket-$env-adapter.service"
 for i in $(seq 1 30); do
   if [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$adapter_port/auth/osai/login")" != 000 ]; then
