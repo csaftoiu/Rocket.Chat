@@ -270,18 +270,20 @@ class Handler(BaseHTTPRequestHandler):
         signup = link(f"{server.chat}/sso/signup?{args}", "Create account", ' data-sso')
         native = link(native or "/", "Open in Rocket.Chat")
         website = link(server.website, "OSAI Defense", ' class="brand"')
+        forum = link(server.forum, "Forum & Wiki")
+        mattermost = link(f"{server.chat}/public/", "Mattermost")
         self.send(f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{escape(title)} · OSAI Defense</title><link rel="stylesheet" href="/public/reader.css">
 <script src="/public/return.js" defer></script></head><body>
-<header><nav aria-label="OSAI Defense">{website}<a href="/public">Public channels</a>{native}{sign_in}{signup}</nav></header>
+<header><nav aria-label="OSAI Defense">{website}{forum}{mattermost}<a href="/public">Public channels</a>{native}{sign_in}{signup}</nav></header>
 <main><h1>{escape(title)}</h1>{body}</main></body></html>""".encode())
 
 
 def main():
     client = MongoClient(os.environ["OSAI_READER_MONGO_URL"], timeoutMS=5000, tz_aware=True)
     database = client.get_default_database()
-    origins = {name: os.environ[f"OSAI_{name}_URL"].rstrip("/") for name in ("ROCKET", "CHAT", "WWW")}
+    origins = {name: os.environ[f"OSAI_{name}_URL"].rstrip("/") for name in ("ROCKET", "CHAT", "WWW", "FORUM")}
     for origin in origins.values():
         parsed = urlsplit(origin)
         if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.path or parsed.query or parsed.fragment:
@@ -291,6 +293,7 @@ def main():
     server.origin = origins["ROCKET"]
     server.chat = origins["CHAT"]
     server.website = origins["WWW"]
+    server.forum = origins["FORUM"]
     server.serve_forever()
 
 
