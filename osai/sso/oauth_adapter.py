@@ -174,7 +174,8 @@ class Adapter(ThreadingHTTPServer):
         self.flows = {}
         self.opener = build_opener(NoRedirect())
         self.profiles = ProfileSync(self)
-        super().__init__(("127.0.0.1", int(os.environ["OSAI_ROCKET_ADAPTER_PORT"])), Handler)
+        listen = os.environ.get("OSAI_ROCKET_ADAPTER_HOST", "127.0.0.1")
+        super().__init__((listen, int(os.environ["OSAI_ROCKET_ADAPTER_PORT"])), Handler)
 
     def call_chat(self, path, *, token=None, data=None, method=None):
         headers = {"Accept": "application/json"}
