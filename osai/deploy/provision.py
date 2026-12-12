@@ -52,7 +52,9 @@ def main():
     auth.update({"X-User-Id": me["userId"], "X-Auth-Token": me["authToken"], "x-2fa-method": "password",
                  "x-2fa-code": hashlib.sha256(secrets["ADMIN_PASS"].encode()).hexdigest()})
     try:
-        links = f'<a href="{www}/">Website</a><a href="{forum}/">Forum &amp; wiki</a><a href="{chat}/">Chat</a>'
+        # The agreed four-site navigation, as on the other three sites.
+        links = (f'<a href="{www}/">Website</a><a href="{forum}/">Forum &amp; Wiki</a>'
+                 f'<a href="{chat}/">Mattermost</a><a href="/home">Rocket.Chat</a>')
         settings = {
             "theme-custom-css": open(f"{theme}/osai.css").read(),
             "Layout_Sidenav_Footer": (
@@ -61,7 +63,7 @@ def main():
             "Layout_Home_Body": (
                 '<div class="osai-home"><h2>OSAI Defense on Rocket.Chat</h2>'
                 "<p>Public channels can be read without an account. To post, sign in with your OSAI Defense account: "
-                "the same account as the website, the forum &amp; wiki, and chat.</p>"
+                "the same account as the website, the forum &amp; wiki, and Mattermost.</p>"
                 f'<div class="osai-links"><a href="/public/" target="_blank" rel="noopener">Read public channels</a><a href="/channel/general">Open #general</a><a href="/directory/channels">All channels</a>{links}</div></div>'),
             "Layout_Home_Custom_Block_Visible": True,
         }
