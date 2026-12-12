@@ -92,7 +92,9 @@ fi
 # The app's OAuth client settings (secret values), rebuilt from the pair on every install.
 app_sso="$s/$env-app-sso.env"
 { sudo sed -n -e 's/^OSAI_ROCKET_CLIENT_ID=/Accounts_OAuth_Custom_Osai_id=/p' -e 's/^OSAI_ROCKET_CLIENT_SECRET=/Accounts_OAuth_Custom_Osai_secret=/p' "$client"
-  echo "Accounts_OAuth_Custom_Osai_url=$ROOT_URL"; } | secret_file "$app_sso"
+  # Bootstrap reads underscore keys. Rocket's settings registry overwrites by the exact stored ID.
+  printf '%s\n' "Accounts_OAuth_Custom_Osai_url=$ROOT_URL" \
+    "OVERWRITE_SETTING_Accounts_OAuth_Custom-Osai-url=$ROOT_URL" "OVERWRITE_SETTING_Site_Url=$ROOT_URL"; } | secret_file "$app_sso"
 # Mattermost client credentials (from the chat operator) stay in the adapter only.
 adapter="$s/$env-adapter.env"
 secret_file "$adapter" < "$sso_env"
