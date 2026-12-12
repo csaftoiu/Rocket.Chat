@@ -1,6 +1,7 @@
 """One-time identity exchange for Rocket.Chat's native Custom OAuth client."""
 
 import base64
+import hashlib
 import hmac
 import json
 import os
@@ -66,8 +67,15 @@ class ProfileSync:
                 "X-User-Id": login["data"]["userId"],
                 "X-Auth-Token": login["data"]["authToken"],
             }
+        headers = self.auth
+        if method == "users.update":
+            headers = {
+                **self.auth,
+                "X-2fa-Method": "password",
+                "X-2fa-Code": hashlib.sha256(self.password.encode()).hexdigest(),
+            }
         try:
-            self.rocket_call(method, data, self.auth)
+            self.rocket_call(method, data, headers)
         except HTTPError as error:
             if error.code == 401:
                 self.auth = {}
