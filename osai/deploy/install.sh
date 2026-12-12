@@ -247,8 +247,20 @@ for i in $(seq 1 120); do
 done
 [ -n "$up" ] || { echo "osairocket-$env did not answer /api/info within 10 minutes" >&2; exit 1; }
 
-# Look, sync user and login scripts (needs the app up), then the adapter (needs the sync user).
-sudo cat "$app" "$client" | python3 -I "$here/provision.py" "http://127.0.0.1:$app_port" "$here/env/$env.env" "$osai/theme" "$osai/sso"
+# The contract's OSAI admin (OSAI_ADMIN_MM_ID) gets Rocket.Chat admin once linked by a first sign-in:
+# exact match on the Mattermost id the adapter stored, never more than one user.
+admin_line=$( { sudo sed -E "s/^([A-Z_]+)=(.*)$/const \1 = '\2';/" "$mongo"
+  sudo sed -n -E "s/^OSAI_ADMIN_MM_ID=([A-Za-z0-9]+)$/const ADMIN_MM = '\1';/p" "$adapter"
+  cat <<'EOF'
+const a = connect("mongodb://127.0.0.1:27017/admin?directConnection=true"); a.auth("root", ROOT_PW);
+const ids = a.getSiblingDB("rocketchat").users.find({"services.osai.id": {$eq: ADMIN_MM}}, {_id: 1}).toArray();
+if (ids.length > 1) throw new Error("more than one user linked to the OSAI admin");
+print("OSAI_ADMIN_RC_ID=" + (ids.length ? ids[0]._id : ""));
+EOF
+} | mongosh | grep '^OSAI_ADMIN_RC_ID=')
+
+# Look, sync user, admin and login scripts (needs the app up), then the adapter (needs the sync user).
+{ sudo cat "$app" "$client"; echo "$admin_line"; } | python3 -I "$here/provision.py" "http://127.0.0.1:$app_port" "$here/env/$env.env" "$osai/theme" "$osai/sso"
 asuser "systemctl --user restart osairocket-$env-adapter.service"
 for i in $(seq 1 30); do
   if [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$adapter_port/auth/osai/login")" != 000 ]; then

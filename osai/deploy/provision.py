@@ -86,6 +86,17 @@ def main():
         needed = ("edit-other-user-info", "edit-other-user-active-status")
         call("permissions.update", {"permissions": [
             {"_id": p, "roles": sorted(set(perms[p]) | {"bot"})} for p in needed]})
+        # OSAI admin: the user linked to OSAI_ADMIN_MM_ID (found by install.sh); add admin, keep its other roles.
+        admin_id = secrets.get("OSAI_ADMIN_RC_ID", "")
+        if admin_id:
+            user = call("users.info?userId=" + urllib.parse.quote(admin_id), method="GET")["user"]
+            if user["username"] in ("rcadmin", "rocket.cat", sync_user):
+                raise SystemExit("OSAI admin is linked to a reserved account")
+            if "admin" not in user["roles"]:
+                call("users.update", {"userId": admin_id, "data": {"roles": sorted(set(user["roles"]) | {"admin"})}})
+            print("OSAI admin:", user["username"])
+        else:
+            print("OSAI admin not signed in yet; rerun install after their first sign-in")
         print("provisioned")
     finally:
         call("logout")
