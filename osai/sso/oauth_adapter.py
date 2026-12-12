@@ -28,8 +28,10 @@ class Adapter(ThreadingHTTPServer):
         self.origin = os.environ["OSAI_ROCKET_ORIGIN"].rstrip("/")
         self.chat = os.environ["OSAI_CHAT_URL"].rstrip("/")
         self.backend = os.environ["OSAI_CHAT_BACKEND_URL"].rstrip("/")
-        self.client_id = os.environ["OSAI_SSO_CLIENT_ID"]
-        self.secret = os.environ["OSAI_SSO_CLIENT_SECRET"].encode()
+        self.client_id = os.environ["OSAI_ROCKET_CLIENT_ID"]
+        self.secret = os.environ["OSAI_ROCKET_CLIENT_SECRET"].encode()
+        self.mattermost_id = os.environ["OSAI_SSO_CLIENT_ID"]
+        self.mattermost_secret = os.environ["OSAI_SSO_CLIENT_SECRET"]
         self.redirect_uri = self.origin + "/_oauth/osai"
         self.rocket = os.environ["OSAI_ROCKET_BACKEND_URL"].rstrip("/")
         self.allowed_origins = {
@@ -109,7 +111,10 @@ class Adapter(ThreadingHTTPServer):
         return user_id, token
 
     def issue_identity(self, params):
-        response = self.call_chat("/oauth/access_token", data=params)
+        response = self.call_chat(
+            "/oauth/access_token",
+            data={**params, "client_id": self.mattermost_id, "client_secret": self.mattermost_secret},
+        )
         token = response["access_token"]
         if not isinstance(token, str) or not token:
             raise ValueError("Mattermost returned no access token")
@@ -129,7 +134,7 @@ class Adapter(ThreadingHTTPServer):
             or not subject
             or not isinstance(username, str)
             or not username
-            or username.casefold() == "rcadmin"
+            or username.casefold() in {"rcadmin", "rocket.cat"}
             or not isinstance(nickname, str)
         ):
             raise Rejected
@@ -321,6 +326,7 @@ class Handler(BaseHTTPRequestHandler):
                 ):
                     raise Rejected
                 params.pop("scope", None)
+                params["client_id"] = self.server.mattermost_id
                 self.finish_response(
                     302, location=self.server.chat + "/oauth/authorize?" + urlencode(params)
                 )
