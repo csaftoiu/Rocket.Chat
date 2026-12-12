@@ -163,9 +163,10 @@ fi
 asuser "systemctl --user daemon-reload && systemctl --user start osairocket-$env-mongo.service"
 
 # Replica set and users, idempotent. Scripts go in on stdin so no password reaches a command line.
-mongosh() { asuser "podman exec -i osairocket-$env-mongo mongosh --quiet --nodb"; }
+# Run a script from stdin as a file (not the REPL, which would echo it).
+mongosh() { asuser "podman exec -i osairocket-$env-mongo mongosh --quiet --nodb /dev/stdin"; }
 for i in $(seq 1 60); do
-  if printf 'const c=connect("mongodb://127.0.0.1:27017/admin?directConnection=true"); c.runCommand({ping:1}).ok\n' | mongosh 2>/dev/null | grep -q 1; then break; fi
+  if printf 'try { if (connect("mongodb://127.0.0.1:27017/admin?directConnection=true").runCommand({ping: 1}).ok === 1) print("ping ok"); } catch (e) {}\n' | mongosh 2>/dev/null | grep -qx 'ping ok'; then break; fi
   sleep 2
 done
 script=$(cat <<'EOF'
