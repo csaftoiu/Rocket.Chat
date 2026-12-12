@@ -1,9 +1,11 @@
 """One-time identity exchange for Rocket.Chat's native Custom OAuth client."""
 
+import base64
 import hmac
 import json
 import os
 import secrets
+import sqlite3
 import sys
 import threading
 import time
@@ -21,6 +23,133 @@ class NoRedirect(HTTPRedirectHandler):
 
 class Rejected(Exception):
     pass
+
+
+class ProfileSync:
+    def __init__(self, adapter):
+        self.adapter = adapter
+        self.lock = threading.Lock()
+        self.user = os.environ["OSAI_ROCKET_SYNC_USER"]
+        self.password = os.environ["OSAI_ROCKET_SYNC_PASSWORD"]
+        self.auth = {}
+        self.db = sqlite3.connect(
+            os.path.join(os.environ["OSAI_ADAPTER_STATE_DIR"], "profiles.sqlite3"),
+            check_same_thread=False,
+        )
+        with self.db:
+            self.db.execute(
+                """CREATE TABLE IF NOT EXISTS profiles (
+                    subject TEXT PRIMARY KEY, user_id TEXT UNIQUE NOT NULL,
+                    username TEXT NOT NULL, name TEXT NOT NULL, active INTEGER NOT NULL
+                )"""
+            )
+            self.db.execute("CREATE TABLE IF NOT EXISTS feed (cursor INTEGER NOT NULL)")
+            if not self.db.execute("SELECT cursor FROM feed").fetchone():
+                self.db.execute("INSERT INTO feed VALUES (0)")
+
+    def rocket_call(self, method, data, headers):
+        request = Request(
+            self.adapter.rocket + "/api/v1/" + method,
+            data=json.dumps(data).encode(),
+            headers={"Content-Type": "application/json", **headers},
+        )
+        with self.adapter.opener.open(request, timeout=5) as response:
+            result = json.load(response)
+        if not result.get("success") and result.get("status") != "success":
+            raise ValueError(f"Rocket.Chat rejected {method}")
+        return result
+
+    def update_rocket(self, method, data):
+        if not self.auth:
+            login = self.rocket_call("login", {"user": self.user, "password": self.password}, {})
+            self.auth = {
+                "X-User-Id": login["data"]["userId"],
+                "X-Auth-Token": login["data"]["authToken"],
+            }
+        try:
+            self.rocket_call(method, data, self.auth)
+        except HTTPError as error:
+            if error.code == 401:
+                self.auth = {}
+            raise
+
+    def update_known(self, subject, username, name, active):
+        current = self.db.execute(
+            "SELECT user_id, username, name, active FROM profiles WHERE subject = ?",
+            (subject,),
+        ).fetchone()
+        if not current:
+            return
+        user_id, old_username, old_name, was_active = current
+        if bool(was_active) != active:
+            self.update_rocket("users.setActiveStatus", {"userId": user_id, "activeStatus": active})
+        if active and (username, name) != (old_username, old_name):
+            self.update_rocket(
+                "users.update", {"userId": user_id, "data": {"username": username, "name": name}}
+            )
+        self.db.execute(
+            "UPDATE profiles SET username = ?, name = ?, active = ? WHERE subject = ?",
+            (username if active else old_username, name if active else old_name, active, subject),
+        )
+
+    def before_login(self, subject, username, name):
+        with self.lock, self.db:
+            self.update_known(subject, username, name, True)
+
+    def bind(self, subject, user_id, username, name):
+        with self.lock, self.db:
+            current = self.db.execute(
+                "SELECT user_id FROM profiles WHERE subject = ?", (subject,)
+            ).fetchone()
+            if current and current[0] != user_id:
+                raise Rejected
+            if not current:
+                self.db.execute(
+                    "INSERT INTO profiles VALUES (?, ?, ?, ?, 1)",
+                    (subject, user_id, username, name),
+                )
+                self.db.execute("UPDATE feed SET cursor = 0")
+
+    def pull(self):
+        with self.lock, self.db:
+            cursor = self.db.execute("SELECT cursor FROM feed").fetchone()[0]
+            authorization = base64.b64encode(
+                f"{self.adapter.mattermost_id}:{self.adapter.mattermost_secret}".encode()
+            ).decode()
+            request = Request(
+                f"{self.adapter.backend}/plugins/org.osaidefense.sso/api/v1/profiles?since={cursor}",
+                headers={"Authorization": "Basic " + authorization},
+            )
+            with self.adapter.opener.open(request, timeout=5) as response:
+                feed = json.load(response)
+            next_cursor = feed["cursor"]
+            if type(next_cursor) is not int or next_cursor < cursor:
+                raise ValueError("Invalid Mattermost profile cursor")
+            failed = False
+            for profile in feed["users"]:
+                try:
+                    username = profile["username"]
+                    if not username or username.casefold() in RESERVED_USERS:
+                        continue
+                    self.update_known(
+                        profile["mm_user_id"], username, profile["display_name"], profile["active"]
+                    )
+                except (OSError, ValueError, KeyError) as error:
+                    failed = True
+                    print(f"Rocket.Chat profile update failed ({type(error).__name__})", file=sys.stderr)
+            if not failed:
+                self.db.execute("UPDATE feed SET cursor = ?", (next_cursor,))
+
+    def run(self):
+        while True:
+            time.sleep(60)
+            try:
+                self.pull()
+            except (OSError, ValueError, KeyError) as error:
+                print(f"Mattermost profile sync failed ({type(error).__name__})", file=sys.stderr)
+
+
+RESERVED_USERS = {"rcadmin", "rocket.cat", "osai-sync"}
 
 
 class Adapter(ThreadingHTTPServer):
@@ -41,8 +170,10 @@ class Adapter(ThreadingHTTPServer):
         }
         self.lock = threading.Lock()
         self.tickets = {}
+        self.identities_by_code = {}
         self.flows = {}
         self.opener = build_opener(NoRedirect())
+        self.profiles = ProfileSync(self)
         super().__init__(("127.0.0.1", int(os.environ["OSAI_ROCKET_ADAPTER_PORT"])), Handler)
 
     def call_chat(self, path, *, token=None, data=None, method=None):
@@ -134,11 +265,13 @@ class Adapter(ThreadingHTTPServer):
             or not subject
             or not isinstance(username, str)
             or not username
-            or username.casefold() in {"rcadmin", "rocket.cat"}
+            or username.casefold() in RESERVED_USERS
             or not isinstance(nickname, str)
         ):
             raise Rejected
 
+        name = nickname.strip() or username
+        self.profiles.before_login(subject, username, name)
         now = time.monotonic()
         ticket = secrets.token_urlsafe(32)
         with self.lock:
@@ -149,9 +282,21 @@ class Adapter(ThreadingHTTPServer):
                 raise ValueError("Too many pending Rocket.Chat identities")
             self.tickets[ticket] = (
                 now + 60,
-                {"id": subject, "username": username, "name": nickname.strip() or username},
+                {"id": subject, "username": username, "name": name},
             )
+            self.identities_by_code = {
+                key: identity for key, identity in self.identities_by_code.items() if identity[0] > now
+            }
+            self.identities_by_code[params["code"]] = (now + 60, subject, username, name)
         return ticket
+
+    def bind_native_user(self, mattermost_code, native_user_id):
+        with self.lock:
+            identity = self.identities_by_code.pop(mattermost_code, None)
+        if not identity or identity[0] <= time.monotonic():
+            raise Rejected
+        _, subject, username, name = identity
+        self.profiles.bind(subject, native_user_id, username, name)
 
     def redeem_identity(self, ticket):
         with self.lock:
@@ -230,13 +375,14 @@ class Handler(BaseHTTPRequestHandler):
             raise Rejected
         self.redirect(location, [*cookies, f"{self.FLOW_COOKIE}={key}; Max-Age=300{self.COOKIE_FLAGS}"])
 
-    def finish_native(self, target):
+    def finish_native(self, target, mattermost_code):
         redirect, cookies = self.server.native_redirect(self.path, self.cookie("oauth"))
         parsed = urlsplit(redirect)
         if f"{parsed.scheme}://{parsed.netloc}" != self.server.origin or parsed.path != "/home":
             raise Rejected
         code = parameters(parsed.query, ("loginCode",))["loginCode"]
         user_id, token = self.server.native_session(code)
+        self.server.bind_native_user(mattermost_code, user_id)
         self.browser_page(
             {"userId": user_id, "token": token, "target": target},
             """
@@ -300,6 +446,10 @@ class Handler(BaseHTTPRequestHandler):
             if target.path == "/auth/osai/login":
                 self.start_native(self.return_target(target.query))
                 return
+            if target.path == "/auth/osai/signout":
+                destination = self.return_target(target.query)
+                self.redirect(self.server.chat + "/sso/signout?" + urlencode({"return": destination}))
+                return
             if target.path == "/auth/osai/logout":
                 self.logout_native(self.return_target(target.query))
                 return
@@ -308,8 +458,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.redirect(self.server.chat + "/sso/signin?" + urlencode({"return": destination}))
                 return
             if target.path == "/_oauth/osai":
-                parameters(target.query, ("code", "state"))
-                self.finish_native(self.server.complete_browser(self.cookie(self.FLOW_COOKIE)))
+                params = parameters(target.query, ("code", "state"))
+                self.finish_native(
+                    self.server.complete_browser(self.cookie(self.FLOW_COOKIE)), params["code"]
+                )
                 return
             if target.path == "/auth/osai/authorize":
                 params = parameters(
@@ -386,4 +538,5 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     with Adapter() as adapter:
+        threading.Thread(target=adapter.profiles.run, daemon=True).start()
         adapter.serve_forever()
