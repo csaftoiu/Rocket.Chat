@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import stat
+from contextlib import contextmanager
 from datetime import datetime
 from html import escape
 from http import HTTPStatus
@@ -38,14 +39,19 @@ class Missing(Exception):
     pass
 
 
+class StorageUnavailable(Exception):
+    pass
+
+
 class Reader:
-    def __init__(self, database, uploads):
+    def __init__(self, database, uploads, objects=None):
         self.rooms = database["rocketchat_room"]
         self.messages = database["rocketchat_message"]
         self.uploads = database["rocketchat_uploads"]
         self.settings = database["rocketchat_settings"]
         self.teams = database["rocketchat_team"]
         self.upload_dir = uploads
+        self.objects = objects
 
     def enabled(self):
         return self.settings.find_one({"_id": "Accounts_AllowAnonymousRead", "value": True}, {"_id": 1}) is not None
@@ -87,12 +93,18 @@ class Reader:
         if not any(file_id == file["_id"] for file in post_files(post)):
             raise Missing
         upload = self.uploads.find_one(
-            {"_id": file_id, "rid": room_id, "store": "FileSystem:Uploads",
+            {"_id": file_id, "rid": room_id, "store": {"$in": ["FileSystem:Uploads", "AmazonS3:Uploads"]} if self.objects else "FileSystem:Uploads",
              "complete": True, "uploading": {"$ne": True}},
-            {"name": 1, "extension": 1, "size": 1},
+            {"name": 1, "extension": 1, "size": 1, "store": 1, "AmazonS3.path": 1},
         )
         if not upload:
             raise Missing
+        if upload["store"] == "AmazonS3:Uploads":
+            key = upload.get("AmazonS3", {}).get("path", "")
+            parts = key.split("/") if isinstance(key, str) else []
+            if len(parts) != 5 or parts[1:3] != ["uploads", room_id] or parts[-1] != file_id or not all(map(valid_id, parts)):
+                raise Missing
+            return upload, key
         extension = upload.get("extension")
         if extension and (not isinstance(extension, str) or not EXTENSION.fullmatch(extension)):
             raise Missing
@@ -167,7 +179,7 @@ class Handler(BaseHTTPRequestHandler):
             self.route()
         except (Missing, ValueError, FileNotFoundError):
             self.send_error(404)
-        except PyMongoError:
+        except (PyMongoError, StorageUnavailable):
             self.send_error(503)
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             pass
@@ -240,22 +252,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def download(self, room_id, message_id, file_id):
         reader = self.server.reader
-        upload, path = reader.attachment(room_id, message_id, file_id)
-        try:
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        except OSError as error:
-            if error.errno in (errno.ENOENT, errno.ELOOP, errno.ENOTDIR):
-                raise Missing from error
-            raise
-        with os.fdopen(fd, "rb") as file:
-            info = os.fstat(file.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_size != upload.get("size"):
+        upload, location = reader.attachment(room_id, message_id, file_id)
+        use_object = upload["store"] == "AmazonS3:Uploads"
+        source = reader.objects.open(location, self.command == "HEAD") if use_object else open_local_upload(location)
+        with source as (file, size):
+            if size != upload.get("size"):
                 raise Missing
             # Recheck after opening the file, before sending headers or bytes.
-            if reader.attachment(room_id, message_id, file_id)[0] != upload:
+            if reader.attachment(room_id, message_id, file_id) != (upload, location):
                 raise Missing
             name = quote(upload.get("name") or "attachment", safe="")
-            self.response_headers(HTTPStatus.OK, "application/octet-stream", info.st_size)
+            self.response_headers(HTTPStatus.OK, "application/octet-stream", size)
             self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{name}")
             self.end_headers()
             if self.command != "HEAD":
@@ -280,6 +287,57 @@ class Handler(BaseHTTPRequestHandler):
 <main><h1>{escape(title)}</h1>{body}</main></body></html>""".encode())
 
 
+@contextmanager
+def open_local_upload(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as error:
+        if error.errno in (errno.ENOENT, errno.ELOOP, errno.ENOTDIR):
+            raise Missing from error
+        raise
+    with os.fdopen(fd, "rb") as file:
+        info = os.fstat(file.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise Missing
+        yield file, info.st_size
+
+
+class PrivateObjects:
+    def __init__(self, bucket):
+        import boto3
+        from botocore.config import Config
+        from botocore.exceptions import BotoCoreError, ClientError
+
+        self.bucket = bucket
+        self.client_error = ClientError
+        self.core_error = BotoCoreError
+        self.client = boto3.client(
+            "s3", endpoint_url=os.environ["OSAI_UPLOAD_ENDPOINT"], region_name=os.environ["OSAI_UPLOAD_REGION"],
+            aws_access_key_id=os.environ["OSAI_READER_UPLOAD_ACCESS_KEY"],
+            aws_secret_access_key=os.environ["OSAI_READER_UPLOAD_SECRET_KEY"],
+            config=Config(connect_timeout=3, read_timeout=8, retries={"total_max_attempts": 2},
+                          s3={"addressing_style": "path"}, response_checksum_validation="when_required"),
+        )
+
+    @contextmanager
+    def open(self, key, head):
+        args = {"Bucket": self.bucket, "Key": key}
+        try:
+            result = self.client.head_object(**args) if head else self.client.get_object(**args)
+        except self.client_error as error:
+            if error.response["ResponseMetadata"]["HTTPStatusCode"] == 404:
+                raise Missing from None
+            raise StorageUnavailable from None
+        except self.core_error:
+            raise StorageUnavailable from None
+        body = result.get("Body")
+        try:
+            yield body, result["ContentLength"]
+        finally:
+            if body is not None:
+                body.close()
+
+
 def main():
     client = MongoClient(os.environ["OSAI_READER_MONGO_URL"], timeoutMS=5000, tz_aware=True)
     database = client.get_default_database()
@@ -290,7 +348,8 @@ def main():
         if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.path or parsed.query or parsed.fragment:
             raise ValueError("The OSAI origin must be an HTTPS origin")
     server = ThreadingHTTPServer(("0.0.0.0", 3100), Handler)
-    server.reader = Reader(database, Path("/uploads"))
+    bucket = os.environ.get("OSAI_UPLOAD_BUCKET")
+    server.reader = Reader(database, Path("/uploads"), PrivateObjects(bucket) if bucket else None)
     server.origin = origins["ROCKET"]
     server.chat = origins["CHAT"]
     server.auth = origins["AUTH"]

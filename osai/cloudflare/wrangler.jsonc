@@ -1,0 +1,21 @@
+{
+  "name": "osaid-rocket",
+  "main": "./worker.js",
+  "compatibility_date": "2026-12-12",
+  "workers_dev": false,
+  "preview_urls": false,
+  "containers": [
+    {
+      "class_name": "Rocket",
+      "scheduling_policy": "durable_object",
+      "images": {
+        "base": { "dockerfile": "./Dockerfile", "build_context": ".." }
+      },
+      "observability": { "enabled": false }
+    }
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "ROCKET", "class_name": "Rocket" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Rocket"] }]
+}

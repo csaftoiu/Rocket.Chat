@@ -1,0 +1,14 @@
+FROM docker.io/rocketchat/rocket.chat:8.9.2@sha256:1e24d9be467c2412f8328b058079586d777902a7cbe00e34b1702389b60706ce
+USER root
+RUN apk add --no-cache nginx python3 py3-pip \
+    && python3 -m venv /opt/osai/python \
+    && /opt/osai/python/bin/pip install --no-cache-dir pymongo==4.16.0 dnspython==2.9.2 boto3==1.43.38 \
+    && mkdir /run/osai-edge && chown rocketchat /run/osai-edge
+COPY deploy/env/common.env deploy/env/sso.env deploy/env/osaid.env /opt/osai/settings/
+COPY public-reader/reader.py public-reader/reader.css public-reader/return.js /opt/osai/reader/
+COPY sso/oauth_adapter.py /opt/osai/adapter.py
+COPY theme/assets/ /opt/osai/theme/
+COPY cloudflare/start.py cloudflare/nginx.conf /opt/osai/
+USER rocketchat
+EXPOSE 8080
+ENTRYPOINT ["/opt/osai/python/bin/python", "-u", "/opt/osai/start.py"]

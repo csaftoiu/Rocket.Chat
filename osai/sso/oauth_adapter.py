@@ -10,11 +10,19 @@ import sqlite3
 import sys
 import threading
 import time
+from contextlib import nullcontext
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+
+try:
+    from pymongo.errors import PyMongoError as ProfileStorageError
+except ImportError:
+    class ProfileStorageError(Exception):
+        pass
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -33,20 +41,28 @@ class ProfileSync:
         self.user = os.environ["OSAI_ROCKET_SYNC_USER"]
         self.password = os.environ["OSAI_ROCKET_SYNC_PASSWORD"]
         self.auth = {}
-        self.db = sqlite3.connect(
-            os.path.join(os.environ["OSAI_ADAPTER_STATE_DIR"], "profiles.sqlite3"),
-            check_same_thread=False,
-        )
-        with self.db:
-            self.db.execute(
-                """CREATE TABLE IF NOT EXISTS profiles (
-                    subject TEXT PRIMARY KEY, user_id TEXT UNIQUE NOT NULL,
-                    username TEXT NOT NULL, name TEXT NOT NULL, active INTEGER NOT NULL
-                )"""
+        mongo_url = os.environ.get("OSAI_ADAPTER_MONGO_URL")
+        if mongo_url:
+            from pymongo import MongoClient
+            self.mongo = MongoClient(mongo_url, timeoutMS=5000).get_default_database()
+            self.mongo.profiles.create_index("user_id", unique=True)
+            self.db = None
+        else:
+            self.mongo = None
+            self.db = sqlite3.connect(
+                os.path.join(os.environ["OSAI_ADAPTER_STATE_DIR"], "profiles.sqlite3"),
+                check_same_thread=False,
             )
-            self.db.execute("CREATE TABLE IF NOT EXISTS feed (cursor INTEGER NOT NULL)")
-            if not self.db.execute("SELECT cursor FROM feed").fetchone():
-                self.db.execute("INSERT INTO feed VALUES (0)")
+            with self.db:
+                self.db.execute(
+                    """CREATE TABLE IF NOT EXISTS profiles (
+                        subject TEXT PRIMARY KEY, user_id TEXT UNIQUE NOT NULL,
+                        username TEXT NOT NULL, name TEXT NOT NULL, active INTEGER NOT NULL
+                    )"""
+                )
+                self.db.execute("CREATE TABLE IF NOT EXISTS feed (cursor INTEGER NOT NULL)")
+                if not self.db.execute("SELECT cursor FROM feed").fetchone():
+                    self.db.execute("INSERT INTO feed VALUES (0)")
 
     def rocket_call(self, method, data, headers):
         request = Request(
@@ -82,10 +98,7 @@ class ProfileSync:
             raise
 
     def update_known(self, subject, username, name, active):
-        current = self.db.execute(
-            "SELECT user_id, username, name, active FROM profiles WHERE subject = ?",
-            (subject,),
-        ).fetchone()
+        current = self.known(subject)
         if not current:
             return
         user_id, old_username, old_name, was_active = current
@@ -95,32 +108,50 @@ class ProfileSync:
             self.update_rocket(
                 "users.update", {"userId": user_id, "data": {"username": username, "name": name}}
             )
-        self.db.execute(
-            "UPDATE profiles SET username = ?, name = ?, active = ? WHERE subject = ?",
-            (username if active else old_username, name if active else old_name, active, subject),
-        )
+        values = (username if active else old_username, name if active else old_name, active)
+        if self.mongo is not None:
+            self.mongo.profiles.update_one({"_id": subject}, {"$set": dict(zip(("username", "name", "active"), values))})
+        else:
+            self.db.execute("UPDATE profiles SET username = ?, name = ?, active = ? WHERE subject = ?", (*values, subject))
+
+    def known(self, subject):
+        if self.mongo is not None:
+            profile = self.mongo.profiles.find_one({"_id": subject})
+            return tuple(profile[key] for key in ("user_id", "username", "name", "active")) if profile else None
+        return self.db.execute(
+            "SELECT user_id, username, name, active FROM profiles WHERE subject = ?", (subject,),
+        ).fetchone()
+
+    def set_cursor(self, cursor):
+        if self.mongo is not None:
+            self.mongo.feed.update_one({"_id": "cursor"}, {"$set": {"value": cursor}}, upsert=True)
+        else:
+            self.db.execute("UPDATE feed SET cursor = ?", (cursor,))
 
     def before_login(self, subject, username, name):
-        with self.lock, self.db:
+        with self.lock, (self.db or nullcontext()):
             self.update_known(subject, username, name, True)
 
     def bind(self, subject, user_id, username, name):
-        with self.lock, self.db:
-            current = self.db.execute(
-                "SELECT user_id FROM profiles WHERE subject = ?", (subject,)
-            ).fetchone()
+        with self.lock, (self.db or nullcontext()):
+            current = self.known(subject)
             if current and current[0] != user_id:
                 raise Rejected
             if not current:
-                self.db.execute(
-                    "INSERT INTO profiles VALUES (?, ?, ?, ?, 1)",
-                    (subject, user_id, username, name),
-                )
-                self.db.execute("UPDATE feed SET cursor = 0")
+                self.set_cursor(0)
+                if self.mongo is not None:
+                    self.mongo.profiles.insert_one({
+                        "_id": subject, "user_id": user_id, "username": username, "name": name, "active": True,
+                    })
+                else:
+                    self.db.execute("INSERT INTO profiles VALUES (?, ?, ?, ?, 1)", (subject, user_id, username, name))
 
     def pull(self):
-        with self.lock, self.db:
-            cursor = self.db.execute("SELECT cursor FROM feed").fetchone()[0]
+        with self.lock, (self.db or nullcontext()):
+            if self.mongo is not None:
+                cursor = (self.mongo.feed.find_one({"_id": "cursor"}) or {"value": 0})["value"]
+            else:
+                cursor = self.db.execute("SELECT cursor FROM feed").fetchone()[0]
             authorization = base64.b64encode(
                 f"{self.adapter.mattermost_id}:{self.adapter.mattermost_secret}".encode()
             ).decode()
@@ -142,18 +173,18 @@ class ProfileSync:
                     self.update_known(
                         profile["mm_user_id"], username, profile["display_name"], profile["active"]
                     )
-                except (OSError, ValueError, KeyError) as error:
+                except (OSError, ValueError, KeyError, ProfileStorageError) as error:
                     failed = True
                     print(f"Rocket.Chat profile update failed ({type(error).__name__})", file=sys.stderr)
             if not failed:
-                self.db.execute("UPDATE feed SET cursor = ?", (next_cursor,))
+                self.set_cursor(next_cursor)
 
     def run(self):
         while True:
             time.sleep(60)
             try:
                 self.pull()
-            except (OSError, ValueError, KeyError) as error:
+            except (OSError, ValueError, KeyError, ProfileStorageError) as error:
                 print(f"Mattermost profile sync failed ({type(error).__name__})", file=sys.stderr)
 
 
@@ -502,7 +533,7 @@ class Handler(BaseHTTPRequestHandler):
             self.finish_response(404)
         except (ValueError, Rejected):
             self.finish_response(401, {"error": "invalid_request"})
-        except OSError as error:
+        except (OSError, ProfileStorageError) as error:
             print(f"Rocket.Chat browser handshake failed ({type(error).__name__})", file=sys.stderr)
             self.finish_response(502, {"error": "temporarily_unavailable"})
 
@@ -537,7 +568,7 @@ class Handler(BaseHTTPRequestHandler):
         except Rejected:
             self.finish_response(400, {"error": "invalid_grant"})
             return
-        except (OSError, ValueError, KeyError, TypeError) as error:
+        except (OSError, ValueError, KeyError, TypeError, ProfileStorageError) as error:
             print(f"Mattermost identity exchange failed ({type(error).__name__})", file=sys.stderr)
             self.finish_response(502, {"error": "temporarily_unavailable"})
             return
