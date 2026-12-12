@@ -1,0 +1,7 @@
+# Stock upstream images, pinned by digest (Docker Hub manifest-list digests, checked 2026-12-12).
+# Rocket.Chat 8.9.2 = 8.9 LTS (security fixes until 2027-10-31, https://docs.rocket.chat/docs/version-durability).
+# Upstream source for this exact release: https://github.com/RocketChat/Rocket.Chat/tree/8.9.2 (commit d82ae0babbdc21e2e49cbe00f6b20c9c9690dbc9)
+# 9.x is not used: 9.0 removed Custom OAuth from the free Community edition.
+RC_IMAGE=docker.io/rocketchat/rocket.chat:8.9.2@sha256:1e24d9be467c2412f8328b058079586d777902a7cbe00e34b1702389b60706ce
+# Rocket.Chat 8.x requires MongoDB 8.0 run as a replica set (change streams).
+MONGO_IMAGE=docker.io/mongodb/mongodb-community-server:8.0.40-ubi8@sha256:6cba94afcfcf593813ae4e2d0bdcb6b4b5884c2879f6fb0eb2f0643503c13220
