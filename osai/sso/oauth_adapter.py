@@ -164,6 +164,7 @@ class Adapter(ThreadingHTTPServer):
     def __init__(self):
         self.origin = os.environ["OSAI_ROCKET_ORIGIN"].rstrip("/")
         self.chat = os.environ["OSAI_CHAT_URL"].rstrip("/")
+        self.auth = (os.environ.get("OSAI_AUTH_URL") or self.chat).rstrip("/")
         self.backend = os.environ["OSAI_CHAT_BACKEND_URL"].rstrip("/")
         self.client_id = os.environ["OSAI_ROCKET_CLIENT_ID"]
         self.secret = os.environ["OSAI_ROCKET_CLIENT_SECRET"].encode()
@@ -457,14 +458,14 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if target.path == "/auth/osai/signout":
                 destination = self.return_target(target.query)
-                self.redirect(self.server.chat + "/sso/signout?" + urlencode({"return": destination}))
+                self.redirect(self.server.auth + "/sso/signout?" + urlencode({"return": destination}))
                 return
             if target.path == "/auth/osai/logout":
                 self.logout_native(self.return_target(target.query))
                 return
             if target.path == "/oauth/osai":
                 destination = self.return_target(target.query) if target.query else self.server.origin + "/home"
-                self.redirect(self.server.chat + "/sso/signin?" + urlencode({"return": destination}))
+                self.redirect(self.server.auth + "/sso/signin?" + urlencode({"return": destination}))
                 return
             if target.path == "/_oauth/osai":
                 params = parameters(target.query, ("code", "state"))

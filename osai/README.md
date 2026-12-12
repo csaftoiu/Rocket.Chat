@@ -157,3 +157,31 @@ and stop `osairocket-prod-reader`. The home page's "Read public channels" link t
   minute) or the next sign-in. Deactivation of a sole room or team owner does not reach Rocket.Chat (above).
 - The installer targets a single host with rootless Podman; MongoDB is a single-node replica set without backups.
   Back up the `osairocket-prod-mongo` and `osairocket-prod-uploads` volumes yourself.
+
+## Canonical chat.osaid.io cutover
+
+For the coordinated cutover, use `OSAI_SITE_ENV="$PWD/osai/deploy/env/osaid.env"` from the checkout root
+with the existing `prod` deployment target. This retains the deployed Rocket.Chat
+MongoDB, uploads volume, OAuth service name, and Mattermost user IDs. The new
+trusted Mattermost OAuth client must use exactly
+`https://chat.osaid.io/_oauth/osai`. Its provider URL and back-channel URL
+are `https://mm.osaid.io`. The user-facing entry and signout links use
+`https://auth.osaid.io`. The adapter's local login/logout URLs still accept the
+controlled Mattermost continuation. The existing `prod.env` remains available
+for the Zapto release and rollback.
+
+Bring up the new TLS edge and OAuth client before changing Rocket.Chat's
+canonical URL. Coordinate removing only the optional Rocket step from the
+legacy Mattermost SSO trip at the switch. New-site SSO includes Rocket.Chat.
+Drain active legacy callback flows before switching. The two callback origins
+do not share browser state or authorization codes.
+
+At the legacy edge, redirect browser deep links to the same path and query on
+the canonical origin. Route API and WebSocket traffic explicitly to the
+existing Rocket.Chat backend without redirecting it. Use a fixed restart
+response for obsolete legacy OAuth callbacks and discard their query parameters.
+Existing browser tabs reconnect after the service restart. Each browser needs
+a fresh login on chat.osaid.io because Rocket.Chat's browser session belongs to
+its origin. Saved chat data and existing API token records remain on the same
+database. Verify any legacy API clients against the retained legacy proxy
+before cutover.

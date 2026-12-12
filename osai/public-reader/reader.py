@@ -266,8 +266,8 @@ class Handler(BaseHTTPRequestHandler):
         request = urlsplit(self.path)
         current = server.origin + request._replace(scheme="", netloc="", fragment="").geturl()
         args = urlencode({"return": current})
-        sign_in = link(f"{server.chat}/sso/signin?{args}", "Sign in", ' class="sign-in" data-sso')
-        signup = link(f"{server.chat}/sso/signup?{args}", "Create account", ' data-sso')
+        sign_in = link(f"{server.auth}/sso/signin?{args}", "Sign in", ' class="sign-in" data-sso')
+        signup = link(f"{server.auth}/sso/signup?{args}", "Create account", ' data-sso')
         native = link(native or "/", "Open in Rocket.Chat")
         website = link(server.website, "OSAI Defense", ' class="brand"')
         forum = link(server.forum, "Forum & Wiki")
@@ -284,6 +284,7 @@ def main():
     client = MongoClient(os.environ["OSAI_READER_MONGO_URL"], timeoutMS=5000, tz_aware=True)
     database = client.get_default_database()
     origins = {name: os.environ[f"OSAI_{name}_URL"].rstrip("/") for name in ("ROCKET", "CHAT", "WWW", "FORUM")}
+    origins["AUTH"] = (os.environ.get("OSAI_AUTH_URL") or origins["CHAT"]).rstrip("/")
     for origin in origins.values():
         parsed = urlsplit(origin)
         if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.path or parsed.query or parsed.fragment:
@@ -292,6 +293,7 @@ def main():
     server.reader = Reader(database, Path("/uploads"))
     server.origin = origins["ROCKET"]
     server.chat = origins["CHAT"]
+    server.auth = origins["AUTH"]
     server.website = origins["WWW"]
     server.forum = origins["FORUM"]
     server.serve_forever()

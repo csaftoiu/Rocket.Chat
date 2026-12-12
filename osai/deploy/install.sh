@@ -184,6 +184,7 @@ EnvironmentFile=$client
 # Listen on the pod interface: rootless pasta forwards published ports there, not to loopback.
 Environment=OSAI_ADAPTER_STATE_DIR=/data OSAI_ROCKET_ADAPTER_HOST=0.0.0.0 OSAI_ROCKET_ADAPTER_PORT=3200 OSAI_ROCKET_BACKEND_URL=http://127.0.0.1:3000
 Environment=OSAI_ROCKET_ORIGIN=$OSAI_ROCKET_URL OSAI_FORUM_ORIGIN=$OSAI_FORUM_URL OSAI_WWW_ORIGIN=$OSAI_WWW_URL
+Environment=OSAI_AUTH_URL=${OSAI_AUTH_URL:-}
 PodmanArgs=--memory=256m --cpus=1
 
 [Service]
