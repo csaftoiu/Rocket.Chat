@@ -131,9 +131,11 @@ the exact page.
 
 Every 60 seconds the adapter reads the provider's profile feed with the client credentials and applies username,
 display-name and active-status changes to Rocket.Chat users it has linked to a Mattermost id. It acts as the local
-service user `osai-sync` in the built-in `bot` role, which gets exactly two permissions: `edit-other-user-info` and
-`edit-other-user-active-status`. Rocket.Chat asks for a second-factor confirmation on admin profile updates; the
-adapter answers with Rocket.Chat's stock password confirmation for that account.
+service user `osai-sync` in the built-in `bot` role, to which provisioning adds exactly two permissions:
+`edit-other-user-info` and `edit-other-user-active-status`. Rocket.Chat asks for a second-factor confirmation on
+`users.update`, even for this non-admin account; the adapter answers with Rocket.Chat's stock password confirmation.
+Rocket.Chat refuses to deactivate a user who is the sole owner of a room or team; the adapter then keeps retrying
+without the destructive confirmation, so that user stays active in Rocket.Chat until ownership changes.
 
 ## Public reader (optional)
 
@@ -151,7 +153,7 @@ and stop `osairocket-prod-reader`. The home page's "Read public channels" link t
 - Rocket.Chat sees every visitor as the edge's loopback address (`HTTP_FORWARDED_COUNT` is unset), so its per-IP
   limits are shared by all visitors. Its stock REST rate limit (10 calls per minute per endpoint by default) also
   applies to scripted clients.
-- Names and accounts are managed only in Mattermost; profile changes reach Rocket.Chat on the next sync (up to about a
-  minute) or the next sign-in.
+- Names and accounts are managed only in Mattermost; name changes reach Rocket.Chat on the next sync (up to about a
+  minute) or the next sign-in. Deactivation of a sole room or team owner does not reach Rocket.Chat (above).
 - The installer targets a single host with rootless Podman; MongoDB is a single-node replica set without backups.
   Back up the `osairocket-prod-mongo` and `osairocket-prod-uploads` volumes yourself.
