@@ -3,6 +3,7 @@
 # One pod: MongoDB (single-node replica set), stock Rocket.Chat, the public reader (osai/public-reader) and
 # the Mattermost OAuth adapter (osai/sso). App, adapter and reader publish on loopback only; Mongo has no host port.
 # Usage (as ds, from a clean checkout of origin/main for prod): osai/deploy/install.sh bench|prod
+# Bench only: OSAI_BENCH_CA=<bench edge certificate> (Rocket.Chat must trust it for its own OAuth calls).
 # Secrets are generated into /var/lib/osairocket/secrets (0600, osairocket) and never printed.
 set -eu
 env=${1:?bench or prod}
@@ -38,6 +39,13 @@ asuser() { sudo -u "$user" XDG_RUNTIME_DIR="/run/user/$uid" sh -c "cd $home && $
 # Settings (no secrets) and code: copied from the checkout.
 sudo install -d -o "$user" -g "$user" -m 0755 "$home/deploy/$env" "$home/build"
 sudo install -o "$user" -g "$user" -m 0644 "$here/env/common.env" "$here/env/sso.env" "$here/env/$env.env" "$home/deploy/$env/"
+# Bench edge certificate: Rocket.Chat calls its own origin (OAuth token/identity) through the bench edge.
+app_ca=""
+if [ "$env" = bench ]; then
+  sudo install -o "$user" -g "$user" -m 0644 "${OSAI_BENCH_CA:?set OSAI_BENCH_CA to the bench edge certificate}" "$home/deploy/bench/edge-ca.crt"
+  app_ca="Volume=$home/deploy/bench/edge-ca.crt:/run/osai/edge-ca.crt:ro
+Environment=NODE_EXTRA_CA_CERTS=/run/osai/edge-ca.crt"
+fi
 for d in sso public-reader; do
   sudo rm -rf "$home/build/$d"
   sudo cp -r "$osai/$d" "$home/build/$d"
@@ -134,6 +142,7 @@ EnvironmentFile=$home/deploy/$env/$env.env
 EnvironmentFile=$home/deploy/$env/sso.env
 EnvironmentFile=$app
 EnvironmentFile=$app_sso
+$app_ca
 Volume=osairocket-$env-uploads:/app/uploads
 PodmanArgs=--memory=4g --cpus=4
 
@@ -195,7 +204,8 @@ Restart=always
 WantedBy=default.target
 EOF
 
-asuser "systemctl --user daemon-reload && systemctl --user start osairocket-$env-mongo.service"
+# Restart the whole pod so port and network changes apply (brief outage; installs are deliberate).
+asuser "systemctl --user daemon-reload && systemctl --user restart osairocket-$env-pod.service && systemctl --user start osairocket-$env-mongo.service"
 
 # Replica set and users, idempotent. Scripts go in on stdin, run as a file (the REPL would echo them),
 # so no password reaches a command line or the output.
