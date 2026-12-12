@@ -221,7 +221,7 @@ class Handler(BaseHTTPRequestHandler):
             back = link(channel_url(room_id), "Back to channel")
             body = f"{back}{article(room_id, root)}"
             title = f"{title} · Thread"
-            native += f"?thread={thread_id}"
+            native += f"/thread/{thread_id}"
         else:
             body = ""
         posts = reader.history(room_id, offset, thread_id)
