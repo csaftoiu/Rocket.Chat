@@ -171,7 +171,7 @@ Restart=always
 WantedBy=default.target
 EOF
 # Public reader: built locally from its Containerfile, which pins its own base image.
-tag=$(cd "$home/build" && sudo find public-reader -type f | LC_ALL=C sort | sudo xargs sha256sum | sha256sum | cut -c1-12)
+tag=$(sudo sh -c "cd $home/build && find public-reader -type f | LC_ALL=C sort | xargs sha256sum" | sha256sum | cut -c1-12)
 asuser "podman build -q -t localhost/osairocket-reader:$tag build/public-reader >/dev/null"
 put "osairocket-$env-reader.container" <<EOF
 [Unit]
