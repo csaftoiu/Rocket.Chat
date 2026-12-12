@@ -1,18 +1,20 @@
 #!/bin/sh
-# Install or update the OSAI Rocket.Chat stack on mgmweb: rootless Podman under system user osairocket,
-# MongoDB (single-node replica set) + stock Rocket.Chat (+ the public reader once present) in one pod.
-# App and reader publish on loopback only; Mongo has no host port.
+# Install or update the OSAI Rocket.Chat stack on mgmweb: rootless Podman under system user osairocket.
+# One pod: MongoDB (single-node replica set), stock Rocket.Chat, the public reader (osai/public-reader) and
+# the Mattermost OAuth adapter (osai/sso). App, adapter and reader publish on loopback only; Mongo has no host port.
 # Usage (as ds, from a clean checkout of origin/main for prod): osai/deploy/install.sh bench|prod
 # Secrets are generated into /var/lib/osairocket/secrets (0600, osairocket) and never printed.
 set -eu
 env=${1:?bench or prod}
 case "$env" in
-  bench) app_port=18874 reader_port=18876 edge_port=18443 ;;
-  prod)  app_port=8874  reader_port=8876  edge_port=443 ;;
+  bench) app_port=18874 adapter_port=18875 reader_port=18876 edge_port=18443 mm_port=18872 sso_dir=/home/ds/osai-sso/bench ;;
+  prod)  app_port=8874  adapter_port=8875  reader_port=8876  edge_port=443   mm_port=8872  sso_dir=/home/ds/osai-sso ;;
   *) echo "usage: $0 bench|prod" >&2; exit 2 ;;
 esac
 here=$(cd "$(dirname "$0")" && pwd)
+osai=$(cd "$here/.." && pwd)
 . "$here/VERSIONS"
+. "$here/env/$env.env"  # ROOT_URL and the four site origins (no secrets)
 user=osairocket
 home=/var/lib/$user
 host=osai-defense-rocket.zapto.org
@@ -33,51 +35,65 @@ uid=$(id -u "$user")
 for i in $(seq 1 30); do [ -d "/run/user/$uid" ] && break; sleep 1; done
 asuser() { sudo -u "$user" XDG_RUNTIME_DIR="/run/user/$uid" sh -c "cd $home && $1"; }
 
-# Settings (no secrets): copied from the checkout.
-sudo install -d -o "$user" -g "$user" -m 0755 "$home/deploy/$env"
-sudo install -o "$user" -g "$user" -m 0644 "$here/env/common.env" "$here/env/$env.env" "$home/deploy/$env/"
+# Settings (no secrets) and code: copied from the checkout.
+sudo install -d -o "$user" -g "$user" -m 0755 "$home/deploy/$env" "$home/build"
+sudo install -o "$user" -g "$user" -m 0644 "$here/env/common.env" "$here/env/sso.env" "$here/env/$env.env" "$home/deploy/$env/"
+for d in sso public-reader; do
+  sudo rm -rf "$home/build/$d"
+  sudo cp -r "$osai/$d" "$home/build/$d"
+  sudo chown -R "$user:$user" "$home/build/$d"
+done
 
 # Secrets: created once, kept on later installs.
 s="$home/secrets"
 sudo install -d -o "$user" -g "$user" -m 0700 "$s"
-mongo="$s/$env-mongo.env"    # install-time only: Mongo passwords
-app="$s/$env-app.env"        # Rocket.Chat container
-reader="$s/$env-reader.env"  # public reader container
 newsecret() { openssl rand -hex 24; }
+secret_file() { sudo install -o "$user" -g "$user" -m 0600 /dev/stdin "$1"; }
+mongo="$s/$env-mongo.env"    # install-time only: Mongo passwords
+app="$s/$env-app.env"        # Rocket.Chat: Mongo URL, bootstrap admin
+reader="$s/$env-reader.env"  # public reader: read-only Mongo URL
 if ! sudo test -e "$mongo"; then
   root_pw=$(newsecret) app_pw=$(newsecret) reader_pw=$(newsecret) admin_pw=$(newsecret)
-  printf 'ROOT_PW=%s\nAPP_PW=%s\nREADER_PW=%s\n' "$root_pw" "$app_pw" "$reader_pw" \
-    | sudo install -o "$user" -g "$user" -m 0600 /dev/stdin "$mongo"
-  printf 'MONGO_URL=mongodb://rocketchat:%s@127.0.0.1:27017/rocketchat?replicaSet=rs0&authSource=rocketchat\nADMIN_USERNAME=rcadmin\nADMIN_NAME=OSAI Rocket.Chat admin\nADMIN_PASS=%s\n' "$app_pw" "$admin_pw" \
-    | sudo install -o "$user" -g "$user" -m 0600 /dev/stdin "$app"
-  printf 'OSAI_READER_MONGO_URL=mongodb://osaireader:%s@127.0.0.1:27017/rocketchat?replicaSet=rs0&authSource=rocketchat&readPreference=primary\n' "$reader_pw" \
-    | sudo install -o "$user" -g "$user" -m 0600 /dev/stdin "$reader"
+  printf 'ROOT_PW=%s\nAPP_PW=%s\nREADER_PW=%s\n' "$root_pw" "$app_pw" "$reader_pw" | secret_file "$mongo"
+  printf 'MONGO_URL=mongodb://rocketchat:%s@127.0.0.1:27017/rocketchat?replicaSet=rs0&authSource=rocketchat\nADMIN_USERNAME=rcadmin\nADMIN_NAME=OSAI Rocket.Chat admin\nADMIN_PASS=%s\n' "$app_pw" "$admin_pw" | secret_file "$app"
+  printf 'OSAI_READER_MONGO_URL=mongodb://osaireader:%s@127.0.0.1:27017/rocketchat?replicaSet=rs0&authSource=rocketchat&readPreference=primary\n' "$reader_pw" | secret_file "$reader"
   unset root_pw app_pw reader_pw admin_pw
 fi
 keyfile="osairocket-$env-mongo-keyfile"
 if ! asuser "podman secret exists $keyfile"; then
   openssl rand -base64 756 | asuser "podman secret create $keyfile - >/dev/null"
 fi
-# Optional SSO settings with secret values, provided by the SSO owner's flow.
-sso="$s/$env-sso.env"
-sso_line=""
-if sudo test -e "$sso"; then sso_line="EnvironmentFile=$sso"; fi
+# Rocket.Chat <-> adapter client pair and the profile-sync user: Rocket-only credentials, created once.
+client="$s/$env-client.env"
+if ! sudo test -e "$client"; then
+  printf 'OSAI_ROCKET_CLIENT_ID=%s\nOSAI_ROCKET_CLIENT_SECRET=%s\nOSAI_ROCKET_SYNC_USER=osai-sync\nOSAI_ROCKET_SYNC_PASSWORD=%s\n' \
+    "$(openssl rand -hex 16)" "$(newsecret)" "$(newsecret)" | secret_file "$client"
+fi
+# The app's OAuth client settings (secret values), rebuilt from the pair on every install.
+app_sso="$s/$env-app-sso.env"
+{ sudo sed -n -e 's/^OSAI_ROCKET_CLIENT_ID=/Accounts_OAuth_Custom_Osai_id=/p' -e 's/^OSAI_ROCKET_CLIENT_SECRET=/Accounts_OAuth_Custom_Osai_secret=/p' "$client"
+  echo "Accounts_OAuth_Custom_Osai_url=$ROOT_URL"; } | secret_file "$app_sso"
+# Mattermost client credentials stay in the adapter only (made by the Mattermost provisioner, owned by ds).
+adapter="$s/$env-adapter.env"
+secret_file "$adapter" < "$sso_dir/rocket.env"
 
 # Quadlet units.
 q="$home/.config/containers/systemd"
 sudo install -d -o "$user" -g "$user" -m 0755 "$home/.config" "$home/.config/containers" "$q"
 put() { sudo install -o "$user" -g "$user" -m 0644 /dev/stdin "$q/$1"; }
 put "osairocket-$env.pod" <<EOF
-# OSAI Rocket.Chat ($env): app on 127.0.0.1:$app_port, reader on 127.0.0.1:$reader_port; Mongo stays inside the pod.
+# OSAI Rocket.Chat ($env): app 127.0.0.1:$app_port, adapter :$adapter_port, reader :$reader_port; Mongo stays inside.
 # Rocket.Chat calls its own public origin server-side (OAuth token/identity): the name resolves to the pod's
-# loopback and pasta forwards that port to the host's edge (-T $edge_port).
+# loopback and pasta forwards that port to the host's edge (-T $edge_port). The adapter reaches Mattermost on
+# the host's loopback the same way (-T $mm_port).
 [Unit]
 Description=OSAI Rocket.Chat $env pod
 
 [Pod]
 PodName=osairocket-$env
-Network=pasta:-T,$edge_port
+Network=pasta:-T,$edge_port,-T,$mm_port
 PublishPort=127.0.0.1:$app_port:3000
+PublishPort=127.0.0.1:$adapter_port:3200
 PublishPort=127.0.0.1:$reader_port:3100
 PodmanArgs=--add-host=$host:127.0.0.1
 
@@ -115,8 +131,9 @@ Image=$RC_IMAGE
 Pod=osairocket-$env.pod
 EnvironmentFile=$home/deploy/$env/common.env
 EnvironmentFile=$home/deploy/$env/$env.env
+EnvironmentFile=$home/deploy/$env/sso.env
 EnvironmentFile=$app
-$sso_line
+EnvironmentFile=$app_sso
 Volume=osairocket-$env-uploads:/app/uploads
 PodmanArgs=--memory=4g --cpus=4
 
@@ -127,17 +144,36 @@ TimeoutStartSec=600
 [Install]
 WantedBy=default.target
 EOF
+put "osairocket-$env-adapter.container" <<EOF
+# Mattermost OAuth adapter (osai/sso): stdlib Python, code mounted read-only, state on its own volume.
+[Unit]
+Description=OSAI Rocket.Chat $env Mattermost OAuth adapter
+Requires=osairocket-$env-app.service
+After=osairocket-$env-app.service
 
-# Public reader (osai/public-reader): built locally from its Containerfile, which pins its own base image.
-src=$(cd "$here/.." && pwd)/public-reader
-if [ -f "$src/Containerfile" ]; then
-  tag=$(cd "$src" && find . -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-12)
-  sudo rm -rf "$home/build/public-reader"
-  sudo install -d -o "$user" -g "$user" -m 0755 "$home/build"
-  sudo cp -r "$src" "$home/build/public-reader"
-  sudo chown -R "$user:$user" "$home/build/public-reader"
-  asuser "podman build -q -t localhost/osairocket-reader:$tag build/public-reader >/dev/null"
-  put "osairocket-$env-reader.container" <<EOF
+[Container]
+ContainerName=osairocket-$env-adapter
+Image=$PY_IMAGE
+Pod=osairocket-$env.pod
+Exec=python -I /app/oauth_adapter.py
+Volume=$home/build/sso:/app:ro
+Volume=osairocket-$env-adapter:/data
+EnvironmentFile=$adapter
+EnvironmentFile=$client
+Environment=OSAI_ADAPTER_STATE_DIR=/data OSAI_ROCKET_ADAPTER_PORT=3200 OSAI_ROCKET_BACKEND_URL=http://127.0.0.1:3000
+Environment=OSAI_ROCKET_ORIGIN=$OSAI_ROCKET_URL OSAI_FORUM_ORIGIN=$OSAI_FORUM_URL OSAI_WWW_ORIGIN=$OSAI_WWW_URL
+PodmanArgs=--memory=256m --cpus=1
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
+EOF
+# Public reader: built locally from its Containerfile, which pins its own base image.
+tag=$(cd "$home/build" && sudo find public-reader -type f | LC_ALL=C sort | sudo xargs sha256sum | sha256sum | cut -c1-12)
+asuser "podman build -q -t localhost/osairocket-reader:$tag build/public-reader >/dev/null"
+put "osairocket-$env-reader.container" <<EOF
 [Unit]
 Description=OSAI Rocket.Chat $env public reader
 Requires=osairocket-$env-mongo.service
@@ -158,12 +194,11 @@ Restart=always
 [Install]
 WantedBy=default.target
 EOF
-fi
 
 asuser "systemctl --user daemon-reload && systemctl --user start osairocket-$env-mongo.service"
 
-# Replica set and users, idempotent. Scripts go in on stdin so no password reaches a command line.
-# Run a script from stdin as a file (not the REPL, which would echo it).
+# Replica set and users, idempotent. Scripts go in on stdin, run as a file (the REPL would echo them),
+# so no password reaches a command line or the output.
 mongosh() { asuser "podman exec -i osairocket-$env-mongo mongosh --quiet --nodb /dev/stdin"; }
 for i in $(seq 1 60); do
   if printf 'try { if (connect("mongodb://127.0.0.1:27017/admin?directConnection=true").runCommand({ping: 1}).ok === 1) print("ping ok"); } catch (e) {}\n' | mongosh 2>/dev/null | grep -qx 'ping ok'; then break; fi
@@ -193,13 +228,22 @@ EOF
 )
 { sudo sed -E "s/^([A-Z_]+)=(.*)$/const \1 = '\2';/" "$mongo"; printf '%s\n' "$script"; } | mongosh | grep -x 'mongo ready'
 
-asuser "systemctl --user restart osairocket-$env-app.service"
-if [ -f "$src/Containerfile" ]; then asuser "systemctl --user restart osairocket-$env-reader.service"; fi
+asuser "systemctl --user restart osairocket-$env-app.service osairocket-$env-reader.service"
+up=""
 for i in $(seq 1 120); do
-  if curl -fsS "http://127.0.0.1:$app_port/api/info" 2>/dev/null | grep -q '"success":true'; then
-    echo "osairocket-$env up on 127.0.0.1:$app_port"; exit 0
-  fi
+  if curl -fsS "http://127.0.0.1:$app_port/api/info" 2>/dev/null | grep -q '"success":true'; then up=1; break; fi
   sleep 5
 done
-echo "osairocket-$env did not answer /api/info within 10 minutes" >&2
+[ -n "$up" ] || { echo "osairocket-$env did not answer /api/info within 10 minutes" >&2; exit 1; }
+
+# Look, sync user and login scripts (needs the app up), then the adapter (needs the sync user).
+sudo cat "$app" "$client" | python3 -I "$here/provision.py" "http://127.0.0.1:$app_port" "$here/env/$env.env" "$osai/theme" "$osai/sso"
+asuser "systemctl --user restart osairocket-$env-adapter.service"
+for i in $(seq 1 30); do
+  if [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$adapter_port/auth/osai/login")" != 000 ]; then
+    echo "osairocket-$env up: app 127.0.0.1:$app_port, adapter :$adapter_port, reader :$reader_port"; exit 0
+  fi
+  sleep 2
+done
+echo "adapter did not answer on 127.0.0.1:$adapter_port" >&2
 exit 1

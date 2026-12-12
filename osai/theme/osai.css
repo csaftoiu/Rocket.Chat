@@ -1,0 +1,77 @@
+/* OSAI Defense look for Rocket.Chat 8.9 (stock "Custom CSS" setting, applied by osai/deploy/provision.py).
+   Palette and type from OSAIDefense/www src/styles/global.css @ 9f813eb, as on the chat site.
+   Fonts are served by the edge from osai/theme/assets at /osai-theme/. */
+@font-face { font-family: 'Public Sans Variable'; font-style: normal; font-display: swap; font-weight: 100 900;
+  src: url(/osai-theme/public-sans-latin-wght-normal.woff2) format('woff2-variations'); }
+@font-face { font-family: 'Source Serif 4 Variable'; font-style: normal; font-display: swap; font-weight: 200 900;
+  src: url(/osai-theme/source-serif-4-latin-opsz-normal.woff2) format('woff2-variations'); }
+
+:root {
+  --osai-navy-950: #050d1c; --osai-navy-900: #0a1730; --osai-navy-800: #12244a; --osai-navy-700: #1b3157;
+  --osai-ivory: #fbf8f1; --osai-paper: #ffffff; --osai-rule: #e3dccb;
+  --osai-ink: #1c1f24; --osai-ink-3: #636874; --osai-blue: #1f5fff; --osai-blue-600: #1749cc; --osai-blue-700: #1239a3;
+  --osai-serif: 'Source Serif 4 Variable', 'Source Serif 4', Georgia, serif;
+  --osai-sans: 'Public Sans Variable', 'Public Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+}
+
+/* Light surfaces (rooms, home, admin, modals). Doubled selectors outrank Fuselage's runtime palette. */
+:root:root, .rcx-content--main.rcx-content--main, .rcx-tile.rcx-tile {
+  --rcx-color-surface-tint: var(--osai-ivory);
+  --rcx-color-stroke-light: var(--osai-rule);
+  --rcx-color-stroke-highlight: var(--osai-blue);
+  --rcx-color-font-default: var(--osai-ink);
+  --rcx-color-font-titles-labels: var(--osai-navy-900);
+  --rcx-color-font-info: var(--osai-blue-600);
+  --rcx-color-button-background-primary-default: var(--osai-blue);
+  --rcx-color-button-background-primary-focus: var(--osai-blue);
+  --rcx-color-button-background-primary-keyfocus: var(--osai-blue);
+  --rcx-color-button-background-primary-hover: var(--osai-blue-600);
+  --rcx-color-button-background-primary-press: var(--osai-blue-700);
+}
+
+/* Dark chrome (top bar, sidebar, side panels): OSAI navy. */
+.rcx-sidebar--main.rcx-sidebar--main, .rcx-sidebar-rail.rcx-sidebar-rail, .rcx-sidepanel.rcx-sidepanel, .rcx-navbar.rcx-navbar {
+  --rcx-color-surface-sidebar: var(--osai-navy-900);
+  --rcx-color-surface-room: var(--osai-navy-900);
+  --rcx-color-surface-tint: var(--osai-navy-950);
+  --rcx-color-surface-light: var(--osai-navy-800);
+  --rcx-color-surface-neutral: var(--osai-navy-800);
+  --rcx-color-surface-hover: var(--osai-navy-800);
+  --rcx-color-surface-selected: var(--osai-navy-700);
+  --rcx-color-stroke-light: var(--osai-navy-700);
+  --rcx-color-stroke-extra-light: var(--osai-navy-800);
+  --rcx-color-font-default: #d9dfeb;
+  --rcx-color-font-titles-labels: var(--osai-ivory);
+  --rcx-color-button-background-primary-default: var(--osai-blue);
+  --rcx-color-button-background-primary-hover: var(--osai-blue-600);
+  --rcx-color-button-background-primary-press: var(--osai-blue-700);
+}
+.rcx-navbar { background: var(--osai-navy-950) !important; border-bottom: 1px solid var(--osai-navy-700); }
+.rcx-sidebar--main { background: var(--osai-navy-900) !important; }
+
+/* OSAI type everywhere except code, math and icon glyphs. */
+body, body *:not(code):not(pre):not(kbd):not(samp):not(code *):not(pre *):not(.katex *):not([class*='rcx-icon']) {
+  font-family: var(--osai-sans) !important;
+}
+h1, h2, .rcx-room-header h1, .rcx-css-osai-title, .osai-home h2 {
+  font-family: var(--osai-serif) !important; letter-spacing: -0.015em;
+}
+
+/* Sidebar footer: OSAI brand and links to the other sites (Layout_Sidenav_Footer). */
+.osai-sidenav { display: flex; flex-direction: column; gap: 10px; padding: 4px 0; }
+.osai-sidenav a { color: #d9dfeb; text-decoration: none; }
+.osai-sidenav a:hover { color: #fff; text-decoration: underline; }
+.osai-sidenav .osai-brand { display: flex; align-items: center; gap: 10px; font: 700 18px var(--osai-serif); color: var(--osai-ivory); }
+.osai-sidenav .osai-brand img { width: 28px; height: 28px; }
+.osai-sidenav nav { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; }
+
+/* Home page body (Layout_Home_Body). */
+.osai-home { max-width: 46rem; color: var(--osai-ink); font-size: 16px; line-height: 1.6; }
+.osai-home h2 { color: var(--osai-navy-900); font-size: 1.6rem; margin: 0 0 .5rem; }
+.osai-home a { color: var(--osai-blue-600); }
+.osai-home .osai-links { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: 1rem; }
+.osai-home .osai-links a { padding: .45rem .9rem; border: 1px solid var(--osai-rule); border-radius: 8px; background: var(--osai-paper);
+  color: var(--osai-navy-900); text-decoration: none; font-weight: 600; }
+.osai-home .osai-links a:hover { border-color: var(--osai-blue); }
+
+:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--osai-paper), 0 0 0 6px var(--osai-blue) !important; }
