@@ -15,8 +15,10 @@ stock Rocket.Chat **8.9.2 LTS Community** image (pinned by digest in `deploy/VER
 
 Sign-in is shared with the other OSAI sites: **Mattermost is the only identity provider** and the only place to sign
 up or change names. The provider in use is **https://osai-defense-chat.zapto.org**. Its protocol is
-[osai/SSO-CONTRACT.md](https://github.com/csaftoiu/mattermost/blob/main/osai/SSO-CONTRACT.md) and its operator guide
-[osai/README.md](https://github.com/csaftoiu/mattermost/blob/main/osai/README.md) in the OSAI Mattermost repository.
+[osai/SSO-CONTRACT.md](https://github.com/csaftoiu/mattermost/blob/6a5e3493ce4a0ad473de25bae3ff9b101b7ab117/osai/SSO-CONTRACT.md)
+and its operator guide
+[osai/README.md](https://github.com/csaftoiu/mattermost/blob/osai/upstream-integration/osai/README.md) in the OSAI
+Mattermost repository.
 The forum documents its side in
 [OSAI-CHAT-SIGN-IN.md](https://github.com/csaftoiu/ForumMagnum/blob/osai/upstream-integration/OSAI-CHAT-SIGN-IN.md);
 the website in its own repository.
@@ -39,9 +41,10 @@ copy**: your own Mattermost provider with its own origins. Never silently redire
 ## Chat operator steps
 
 1. Create a **trusted** OAuth 2.0 application (system admin only, unique name), in System Console > Integrations >
-   OAuth 2.0 Applications or through the REST API. Callback URL exactly `<rocket-origin>/_oauth/osai`, for example
-   `https://osai-defense-rocket.zapto.org/_oauth/osai`.
-2. Add its client id to the sso plugin's `ProfileClientIDs` (enables the profile feed for this client).
+   OAuth 2.0 Applications or through the REST API. Callback URL exactly `<rocket-origin>/_oauth/osai` (Rocket.Chat
+   service name `osai`), for example `https://osai-defense-rocket.zapto.org/_oauth/osai`.
+2. Add its client id to "OAuth app ids allowed to read profiles" (`ProfileClientIDs`) in the "OSAI Defense sign-in"
+   plugin settings (enables the profile feed for this client).
 3. Hand the Rocket.Chat owner, **out-of-band only** (a private channel between the two of you, or a 0600 file on a
    shared host; never a PR, issue, chat message, URL or command line), a file containing:
    ```
@@ -53,8 +56,9 @@ copy**: your own Mattermost provider with its own origins. Never silently redire
    Only the id and secret are secret. `OSAI_CHAT_BACKEND_URL` is where the adapter calls Mattermost server-side
    (`/oauth/access_token`, `/api/v4/users/me`, `/api/v4/users/logout`, `/plugins/org.osaidefense.sso/api/v1/profiles`):
    the public origin, or a loopback URL only when Mattermost runs on the same host.
-4. **Last**, after the owner has proven the deployment (below): set the sso plugin's `RocketOrigin` to the exact origin
-   (`https://host[:port]`, no path), and the public-reader plugin's `RocketOrigin` for its navigation. Allowed return
+4. **Last**, after the owner has proven the deployment (below) and the forum and website accept the Rocket.Chat
+   origin: set "Rocket.Chat origin" (`RocketOrigin`) to the exact origin (`https://host[:port]`, no path) in both the
+   "OSAI Defense sign-in" and the "OSAI Defense Public Chat" plugin settings. Allowed return
    origins are then chat's SiteURL plus `ForumOrigin`, `WWWOrigin` and `RocketOrigin`, matched exactly including the port.
 
 ## Rocket.Chat owner steps
@@ -104,12 +108,12 @@ With `RocketOrigin` still empty:
 
 1. Rocket.Chat deployed and proven (above).
 2. Forum and website set `OSAI_ROCKET_URL=<rocket-origin>` (Rocket.Chat becomes a valid return target and nav link).
-3. The chat operator sets `RocketOrigin` (sign-in plugin and public reader).
+3. The chat operator sets "Rocket.Chat origin" in "OSAI Defense sign-in" and "OSAI Defense Public Chat".
 4. Test: sign in from each of the four sites returns to the exact page and is recognised on all four; sign out from
    any site signs out all four; a Mattermost nickname change reaches Rocket.Chat within about a minute.
 
-**Rollback** is the reverse: the chat operator clears `RocketOrigin` first, then the forum and website drop
-`OSAI_ROCKET_URL`, then the operator revokes the OAuth app and the owner stops the pod
+**Rollback** is the reverse: the chat operator clears "Rocket.Chat origin" in both plugins first, then the forum and
+website drop `OSAI_ROCKET_URL`, then the operator deletes the OAuth app and the owner stops the pod
 (`systemctl --user stop osairocket-prod-pod` as `osairocket`).
 
 ## How sign-in works
