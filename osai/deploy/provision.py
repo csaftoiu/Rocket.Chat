@@ -7,8 +7,9 @@ Usage (install.sh runs it):
 Reads ADMIN_USERNAME/ADMIN_PASS and OSAI_ROCKET_SYNC_USER/_PASSWORD from stdin (never printed);
 site origins from the env file.
 """
-import os
+import hashlib
 import html
+import os
 import json
 import sys
 import urllib.error
@@ -47,7 +48,9 @@ def main():
             raise SystemExit(f"{method} {path.split('?')[0]}: HTTP {e.code} {e.read()[:300]!r}")
 
     me = call("login", {"user": secrets["ADMIN_USERNAME"], "password": secrets["ADMIN_PASS"]})["data"]
-    auth.update({"X-User-Id": me["userId"], "X-Auth-Token": me["authToken"]})
+    # Admin writes ask for a second factor; rcadmin has none, so Rocket's stock fallback is its password's SHA-256.
+    auth.update({"X-User-Id": me["userId"], "X-Auth-Token": me["authToken"], "x-2fa-method": "password",
+                 "x-2fa-code": hashlib.sha256(secrets["ADMIN_PASS"].encode()).hexdigest()})
     try:
         links = f'<a href="{www}/">Website</a><a href="{forum}/">Forum &amp; wiki</a><a href="{chat}/">Chat</a>'
         settings = {
