@@ -49,19 +49,20 @@
 .rcx-navbar { background: var(--osai-navy-950) !important; border-bottom: 1px solid var(--osai-navy-700); }
 .rcx-sidebar--main { background: var(--osai-navy-900) !important; }
 
-/* OSAI type everywhere except code, math and icon glyphs. */
-body, body *:not(code):not(pre):not(kbd):not(samp):not(code *):not(pre *):not(.katex *):not([class*='rcx-icon']) {
+/* OSAI type everywhere except code, math and icon glyphs; page titles in the serif, as on the website. */
+body, body *:not(code):not(pre):not(kbd):not(samp):not(code *):not(pre *):not(.katex *):not([class*='rcx-icon']):not(.rcx-content--main h1):not(.rcx-content--main h2):not(.osai-brand) {
   font-family: var(--osai-sans) !important;
 }
-h1, h2, .rcx-room-header h1, .rcx-css-osai-title, .osai-home h2 {
+.rcx-content--main h1, .rcx-content--main h2, .osai-sidenav .osai-brand {
   font-family: var(--osai-serif) !important; letter-spacing: -0.015em;
 }
 
-/* Sidebar footer: OSAI brand and links to the other sites (Layout_Sidenav_Footer). */
-.osai-sidenav { display: flex; flex-direction: column; gap: 10px; padding: 4px 0; }
-.osai-sidenav a { color: #d9dfeb; text-decoration: none; }
-.osai-sidenav a:hover { color: #fff; text-decoration: underline; }
-.osai-sidenav .osai-brand { display: flex; align-items: center; gap: 10px; font: 700 18px var(--osai-serif); color: var(--osai-ivory); }
+/* Sidebar footer: OSAI brand and links to the other sites (Layout_Sidenav_Footer), above the stock "Powered by". */
+.rcx-sidebar-footer > div:has(> .osai-sidenav) { height: auto !important; }
+.osai-sidenav { display: flex; flex-direction: column; gap: 8px; padding: 4px 0 10px; }
+.osai-sidenav a { color: #d9dfeb !important; text-decoration: none; }
+.osai-sidenav a:hover { color: #fff !important; text-decoration: underline; }
+.osai-sidenav .osai-brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; color: var(--osai-ivory) !important; }
 .osai-sidenav .osai-brand img { width: 28px; height: 28px; }
 .osai-sidenav nav { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; }
 
