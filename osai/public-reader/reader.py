@@ -130,7 +130,7 @@ def article(room_id, post, thread_link=False):
     body = escape(post.get("msg") or "")
     url = channel_url(room_id)
     files = "".join(
-        f'<li>{link(f"{url}/files/{post["_id"]}/{file["_id"]}", file.get("name") or "Download attachment")}</li>'
+        f'<li>{link(url + "/files/" + post["_id"] + "/" + file["_id"], file.get("name") or "Download attachment")}</li>'
         for file in post_files(post)
     )
     files = f'<ul class="files">{files}</ul>' if files else ""
