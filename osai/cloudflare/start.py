@@ -259,7 +259,9 @@ def start(mongo, directory):
     edge = Path(directory) / "nginx.conf"
     edge.write_text((BASE / "nginx.conf").read_text().replace("@OSAI_SITE_BAR@", site_bar(public, guest_only)))
     commands = [
-        (["docker-entrypoint.sh", "node", "--dns-result-order=ipv4first", "main.js"], rocket, 27),
+        # Node directly, not the image's docker-entrypoint.sh: on Debian its /bin/sh (dash) drops the hyphenated
+        # OVERWRITE_SETTING_* names, and the entrypoint only executes this command anyway.
+        (["node", "--dns-result-order=ipv4first", "main.js"], rocket, 27),
         ([sys.executable, "-u", str(BASE / "reader" / "reader.py")], reader, 28),
         (
             ["nginx", "-e", "/dev/null", "-p", str(directory) + "/", "-c", str(edge), "-g", "daemon off;"],
