@@ -199,7 +199,9 @@ OAuth client registered for the callback, with no extra privileges.
    <out>/bundle.tar.gz <tag>` (Rocket.Chat's Debian recipe on Debian 13, whose
    glibc the uws transport needs), then the OSAI layer
    from `Dockerfile.identity` with `--build-arg ROCKET_IMAGE=<tag>`. The
-   launcher refuses sign-in mode on a server without the identity patch.
+   launcher refuses sign-in mode on a server without the identity patch, and
+   (startup stage 32) on a database without the active `rcadmin` admin from
+   step 2: stock Rocket.Chat would make the first account signing in an admin.
 5. Start a fresh sign-in container through a separate private acceptance
    binding before attaching the public route. The first login creates an
    ordinary Rocket account bound to the Mattermost id. Before admitting users,

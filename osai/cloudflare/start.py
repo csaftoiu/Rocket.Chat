@@ -102,7 +102,14 @@ def access_client(directory):
                             stderr=subprocess.DEVNULL, start_new_session=True)
 
 
-def check_mongo_route(uri):
+def bootstrap_admin(users):
+    """The active rcadmin from private bootstrap (README), if present. Stock Rocket.Chat makes the first account
+    created on a workspace without one an admin (server/lib/auth/startup.ts) and, at each start, the oldest
+    account (server/startup/initialData.ts): sign-in must never open before rcadmin exists."""
+    return users.find_one({"username": "rcadmin", "type": "user", "active": True, "roles": "admin"}, {"_id": 1})
+
+
+def check_mongo_route(uri, sign_in):
     from pymongo import MongoClient
     from pymongo.errors import PyMongoError
 
@@ -110,12 +117,16 @@ def check_mongo_route(uri):
         # Validate discovery before allowing any application client to follow it.
         with MongoClient(uri, connect=False, directConnection=True, timeoutMS=15000) as client:
             info = client.admin.command("hello")
-            client.get_default_database().users.find_one({}, {"_id": 1})
+            users = client.get_default_database().users
+            users.find_one({}, {"_id": 1})
+            admin = bootstrap_admin(users) if sign_in else True
     except PyMongoError as error:
         raise StartupFailure(22 if error.timeout else 23) from None
     if (info.get("hosts") != [MONGO_ADDRESS] or info.get("me") != MONGO_ADDRESS
             or info.get("primary") != MONGO_ADDRESS or info.get("passives") or info.get("arbiters")):
         raise StartupFailure(24)
+    if not admin:
+        raise StartupFailure(32)
 
 
 def stop_children(children):
@@ -286,7 +297,7 @@ def start(mongo, directory):
             raise StartupFailure(21) from None
         children.append(tunnel)
         try:
-            check_mongo_route(mongo["MONGO_URL"])
+            check_mongo_route(mongo["MONGO_URL"], sign_in=bool(rocket.get("OSAI_PROVIDER_IDENTITY")))
         except StartupFailure:
             if tunnel.poll() is not None:
                 raise StartupFailure(25) from None
