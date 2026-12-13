@@ -294,7 +294,10 @@ class Handler(BaseHTTPRequestHandler):
         location = ()
         if self.headers.get("X-OSAI-Navigate") == "navigate" and self.headers.get("X-OSAI-Method") == "GET":
             target = server.origin + self.headers.get("X-OSAI-URI", "/")
-            location = (("X-OSAI-Location", "/auth/osai/login?" + urlencode({"return": target, "fragment": "browser"})),)
+            # Without the shared hint a silent trip is unlikely to succeed and costs Rocket.Chat's per-address OAuth
+            # budget: go to the shared sign-in, which continues at once for a signed-in browser (and sets the hint).
+            route = "/auth/osai/login?" if jar.get(HINT_COOKIE) else "/auth/osai/signin?"
+            location = (("X-OSAI-Location", route + urlencode({"return": target, "fragment": "browser"})),)
         self.reply(401, headers=location)
 
     def do_GET(self):
@@ -306,8 +309,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.gate(jar)
             elif target.path == "/auth/osai/signin":
                 # The one shared sign-in page, which comes back through /auth/osai/login to the exact page.
-                destination = self.query_return(target.query)
-                login = f"{server.origin}/auth/osai/login?" + urlencode({"return": destination})
+                query = parameters(target.query, ("return",), ("fragment",)) if target.query else {}
+                destination = self.return_target(query.get("return", ""))
+                back = {"return": destination}
+                if query.get("fragment") == "browser":
+                    back["fragment"] = "browser"  # a refused page load's fragment, which the redirects carry
+                login = f"{server.origin}/auth/osai/login?" + urlencode(back)
                 self.reply(302, location=f"{server.auth}/sso/signin?" + urlencode({"return": login}),
                            cookies=(f"{TRIP_COOKIE}=; Max-Age=0{self.COOKIE_FLAGS}",))
             elif target.path == "/auth/osai/signout":

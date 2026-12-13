@@ -167,9 +167,13 @@ class AdapterTest(unittest.TestCase):
             self.assertEqual(fetch(f"{self.base}/auth/osai/login?" + urlencode({"return": bad}))[0], 401)
 
     def test_gate_needs_the_trip_grant_and_refuses_earlier_rocket_sessions(self):
+        back = urlencode({"return": ORIGIN + "/channel/general", "fragment": "browser"})
         status, headers = self.gate(navigate=True)
-        self.assertEqual(status, 401)
-        self.assertEqual(headers["X-OSAI-Location"], "/auth/osai/login?" + urlencode({"return": ORIGIN + "/channel/general", "fragment": "browser"}))
+        self.assertEqual((status, headers["X-OSAI-Location"]), (401, "/auth/osai/signin?" + back))  # no shared hint
+        self.assertEqual(self.gate("osai_s=h0", navigate=True)[1]["X-OSAI-Location"], "/auth/osai/login?" + back)
+        status, headers, _ = fetch(f"{self.base}/auth/osai/signin?{back}")
+        login = parse_qs(urlsplit(headers["Location"]).query)["return"][0]
+        self.assertEqual(urlsplit(login).query, back)
         self.assertNotIn("X-OSAI-Location", self.gate()[1])
         query = urlencode({"response_type": "code", "client_id": "rc-client", "redirect_uri": ORIGIN + "/_oauth/osai",
                            "state": "s2", "code_challenge": "c" * 43, "code_challenge_method": "S256"})

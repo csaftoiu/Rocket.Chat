@@ -101,7 +101,8 @@ With `RocketOrigin` still empty:
 - `/auth/osai/login?return=https://<rocket-origin>/home` answers 302 to `/oauth/osai` (Rocket.Chat's own OAuth start).
   With `&fragment=browser` (only the gate's refusal of a page load adds it) it answers 200 with a page that paints
   nothing, adds the browser's `#fragment` to the remembered page and continues to `/oauth/osai`.
-- `/auth/osai/signin?return=https://<rocket-origin>/home` answers 302 to `<auth-origin>/sso/signin`.
+- `/auth/osai/signin?return=https://<rocket-origin>/home` answers 302 to `<auth-origin>/sso/signin` (with
+  `&fragment=browser` it comes back through the login page above).
 - `/auth/osai/signout?return=https://<rocket-origin>/home` answers 302 to `<auth-origin>/sso/signout`.
 - The same three endpoints answer 401 for a return URL on any origin other than Rocket.Chat's own (strict return check).
 - "Sign in with OSAI Defense" reaches Mattermost and returns signed in to Rocket.Chat.
@@ -136,9 +137,12 @@ sign-in the page script moves to that page inside the app (Rocket.Chat's router)
 In the hosted deployment (`cloudflare/`) nginx asks the adapter (`auth_request /auth/osai/gate`) before every
 Rocket.Chat request except the OAuth start and callback, `/api/info`, `/public` and the theme files. A gate opens only
 at the end of the provider's own prompt=none login (the grant Mattermost records for that login) and is held in
-memory in an HttpOnly `__Host-osai_gate` cookie for at most 24 hours. A refused page load starts a silent sign-in;
-the provider's `login_required` answer goes to the shared sign-in page. Rocket.Chat sessions from before the gate are
-refused. The adapter follows the provider's profile feed, without writing anything to Rocket.Chat: an ended
+memory in an HttpOnly `__Host-osai_gate` cookie for at most 24 hours. A refused page load starts a silent sign-in
+when the browser has the shared sign-in hint (`osai_s`), whose `login_required` answer goes to the shared sign-in
+page; without the hint it goes to the shared sign-in page directly, which continues at once for a signed-in browser.
+This keeps sign-ins within Rocket.Chat's stock per-address OAuth limit (10 requests a minute over `/oauth` and
+`/_oauth`; a sign-in uses two). A gate refuses requests once the browser's hint differs from the one its sign-in
+landed with (the provider clears it on sign-out). Rocket.Chat sessions from before the gate are refused. The adapter follows the provider's profile feed, without writing anything to Rocket.Chat: an ended
 provider login (shared sign-out, Mattermost logout) or a deactivated account closes that gate and, through the
 connection proxy (`wsproxy/`), only that login's open WebSocket connections. Unrelated users, tabs and drafts are
 untouched. Names reach Rocket.Chat at the next sign-in. In private bootstrap mode the gate is open, for the operator's
