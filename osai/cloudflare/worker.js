@@ -3,16 +3,27 @@ import { DurableObject } from "cloudflare:workers";
 const port = 8080;
 const origin = "chat.osaid.io";
 const required = [
-  "MONGO_URL", "OSAI_READER_MONGO_URL", "OSAI_ADAPTER_MONGO_URL",
-  "OSAI_ROCKET_CLIENT_ID", "OSAI_ROCKET_CLIENT_SECRET", "OSAI_SSO_CLIENT_ID", "OSAI_SSO_CLIENT_SECRET",
-  "OSAI_ROCKET_SYNC_USER", "OSAI_ROCKET_SYNC_PASSWORD",
+  "MONGO_URL", "OSAI_READER_MONGO_URL",
   "OSAI_UPLOAD_BUCKET", "OSAI_UPLOAD_ENDPOINT", "OSAI_UPLOAD_REGION",
   "OSAI_UPLOAD_ACCESS_KEY", "OSAI_UPLOAD_SECRET_KEY",
   "OSAI_READER_UPLOAD_ACCESS_KEY", "OSAI_READER_UPLOAD_SECRET_KEY",
   "OSAI_MONGO_TLS_CA_PEM", "OSAI_ROCKET_MONGO_TLS_CLIENT_PEM",
-  "OSAI_ADAPTER_MONGO_TLS_CLIENT_PEM", "OSAI_READER_MONGO_TLS_CLIENT_PEM",
+  "OSAI_READER_MONGO_TLS_CLIENT_PEM",
   "OSAI_MONGO_ACCESS_HOSTNAME", "OSAI_MONGO_ACCESS_CLIENT_ID", "OSAI_MONGO_ACCESS_CLIENT_SECRET",
 ];
+
+const identityBindings = [
+  "OSAI_ADAPTER_MONGO_URL", "OSAI_ADAPTER_MONGO_TLS_CLIENT_PEM",
+  "OSAI_ROCKET_CLIENT_ID", "OSAI_ROCKET_CLIENT_SECRET", "OSAI_SSO_CLIENT_ID", "OSAI_SSO_CLIENT_SECRET",
+  "OSAI_ROCKET_SYNC_USER", "OSAI_ROCKET_SYNC_PASSWORD",
+];
+
+const readerChannel = /^\/public\/channels\/[A-Za-z0-9_.-]+(?:\/threads\/[A-Za-z0-9_.-]+|\/files\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?$/;
+
+function guestAllowed(request, pathname) {
+  return ["GET", "HEAD"].includes(request.method) && !request.headers.has("Upgrade")
+    && (["/public", "/public/", "/public/reader.css"].includes(pathname) || readerChannel.test(pathname));
+}
 
 const bootstrapHeader = "X-OSAI-Rocket-Bootstrap";
 const bootstrapPaths = new Set([
@@ -38,12 +49,14 @@ export class Rocket extends DurableObject {
     const container = this.ctx.container;
     if (!container.running) {
       const env = {};
-      for (const key of required) {
+      const guestOnly = this.env.OSAI_ROCKET_GUEST_ONLY === "true";
+      if (guestOnly) env.OSAI_ROCKET_GUEST_ONLY = "true";
+      for (const key of (guestOnly ? required : [...required, ...identityBindings])) {
         const value = this.env[key];
         if (typeof value !== "string" || !value) throw new Error("Missing Rocket service binding");
         env[key] = value;
       }
-      if (this.env.OSAI_ROCKET_BOOTSTRAP_TOKEN !== undefined) {
+      if (!guestOnly && this.env.OSAI_ROCKET_BOOTSTRAP_TOKEN !== undefined) {
         for (const key of ["ADMIN_USERNAME", "ADMIN_NAME", "ADMIN_PASS"]) {
           const value = this.env[key];
           if (typeof value !== "string" || !value) throw new Error("Missing Rocket bootstrap binding");
@@ -91,7 +104,12 @@ export default {
     const url = new URL(request.url);
     if (url.hostname !== origin) return new Response(null, { status: 404 });
     const token = env.OSAI_ROCKET_BOOTSTRAP_TOKEN;
-    if (token !== undefined && !await bootstrapAllowed(request, url.pathname, token)) {
+    if (env.OSAI_ROCKET_GUEST_ONLY === "true") {
+      if (url.pathname === "/" && ["GET", "HEAD"].includes(request.method) && !request.headers.has("Upgrade")) {
+        return Response.redirect(new URL("/public/", url), 302);
+      }
+      if (!guestAllowed(request, url.pathname)) return new Response(null, { status: 404 });
+    } else if (token !== undefined && !await bootstrapAllowed(request, url.pathname, token)) {
       return new Response(null, { status: 404, headers: { "Cache-Control": "no-store" } });
     }
     const forwarded = new Request(request);

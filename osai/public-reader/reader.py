@@ -270,19 +270,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def page(self, title, body, native=None):
         server = self.server
-        request = urlsplit(self.path)
-        current = server.origin + request._replace(scheme="", netloc="", fragment="").geturl()
-        args = urlencode({"return": current})
-        sign_in = link(f"{server.auth}/sso/signin?{args}", "Sign in", ' class="sign-in" data-sso')
-        signup = link(f"{server.auth}/sso/signup?{args}", "Create account", ' data-sso')
-        native = link(native or "/", "Open in Rocket.Chat")
+        native = sign_in = signup = script = ""
+        if os.environ.get("OSAI_ROCKET_GUEST_ONLY") != "true":
+            script = '<script src="/public/return.js" defer></script>'
+            request = urlsplit(self.path)
+            current = server.origin + request._replace(scheme="", netloc="", fragment="").geturl()
+            args = urlencode({"return": current})
+            sign_in = link(f"{server.auth}/sso/signin?{args}", "Sign in", ' class="sign-in" data-sso')
+            signup = link(f"{server.auth}/sso/signup?{args}", "Create account", ' data-sso')
+            native = link(native or "/", "Open in Rocket.Chat")
         website = link(server.website, "OSAI Defense", ' class="brand"')
         forum = link(server.forum, "Forum & Wiki")
         mattermost = link(f"{server.chat}/public/", "Mattermost")
         self.send(f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{escape(title)} · OSAI Defense</title><link rel="stylesheet" href="/public/reader.css">
-<script src="/public/return.js" defer></script></head><body>
+{script}</head><body>
 <header><nav aria-label="OSAI Defense">{website}{forum}{mattermost}<a href="/public">Public channels</a>{native}{sign_in}{signup}</nav></header>
 <main><h1>{escape(title)}</h1>{body}</main></body></html>""".encode())
 

@@ -55,13 +55,16 @@ def mongo_tls_uri(uri, ca_path, client_path):
 
 
 def configure_mongo_tls(directory):
-    uris = required(" ".join(MONGO_CLIENTS))
-    pems = required(" ".join([MONGO_CA, *MONGO_CLIENTS.values()]))
+    clients = MONGO_CLIENTS.copy()
+    if os.environ.get("OSAI_ROCKET_GUEST_ONLY") == "true":
+        del clients["OSAI_ADAPTER_MONGO_URL"]
+    uris = required(" ".join(clients))
+    pems = required(" ".join([MONGO_CA, *clients.values()]))
     ca = directory / "ca.pem"
     ca.write_text(pems[MONGO_CA])
     ca.chmod(0o600)
     certificates = set()
-    for uri_name, pem_name in MONGO_CLIENTS.items():
+    for uri_name, pem_name in clients.items():
         path = directory / f"{uri_name.lower()}.pem"
         pem = pems[pem_name]
         begin, end = "-----BEGIN CERTIFICATE-----", "-----END CERTIFICATE-----"
@@ -125,6 +128,7 @@ def stop_children(children):
 
 
 def start(mongo, directory):
+    guest_only = os.environ.get("OSAI_ROCKET_GUEST_ONLY") == "true"
     public = {}
     for file in ("common.env", "sso.env", "osaid.env"):
         for line in (BASE / "settings" / file).read_text().splitlines():
@@ -136,32 +140,27 @@ def start(mongo, directory):
             public[name] = os.environ[name]
     origin = public["OSAI_ROCKET_URL"]
     public["ROOT_URL"] = origin
-    adapter = public | required(
-        "OSAI_ROCKET_CLIENT_ID OSAI_ROCKET_CLIENT_SECRET OSAI_SSO_CLIENT_ID OSAI_SSO_CLIENT_SECRET "
-        "OSAI_ROCKET_SYNC_USER OSAI_ROCKET_SYNC_PASSWORD"
-    ) | {
-        "OSAI_ADAPTER_MONGO_URL": mongo["OSAI_ADAPTER_MONGO_URL"],
-        "OSAI_ROCKET_ORIGIN": origin,
-        "OSAI_FORUM_ORIGIN": public["OSAI_FORUM_URL"],
-        "OSAI_WWW_ORIGIN": public["OSAI_WWW_URL"],
-        "OSAI_CHAT_BACKEND_URL": os.environ.get("OSAI_CHAT_BACKEND_URL", public["OSAI_CHAT_URL"]),
-        "OSAI_ROCKET_BACKEND_URL": "http://127.0.0.1:3000",
-        "OSAI_ROCKET_ADAPTER_HOST": "127.0.0.1",
-        "OSAI_ROCKET_ADAPTER_PORT": "3200",
-    }
+    if not guest_only:
+        adapter = public | required(
+            "OSAI_ROCKET_CLIENT_ID OSAI_ROCKET_CLIENT_SECRET OSAI_SSO_CLIENT_ID OSAI_SSO_CLIENT_SECRET "
+            "OSAI_ROCKET_SYNC_USER OSAI_ROCKET_SYNC_PASSWORD"
+        ) | {
+            "OSAI_ADAPTER_MONGO_URL": mongo["OSAI_ADAPTER_MONGO_URL"],
+            "OSAI_ROCKET_ORIGIN": origin,
+            "OSAI_FORUM_ORIGIN": public["OSAI_FORUM_URL"],
+            "OSAI_WWW_ORIGIN": public["OSAI_WWW_URL"],
+            "OSAI_CHAT_BACKEND_URL": os.environ.get("OSAI_CHAT_BACKEND_URL", public["OSAI_CHAT_URL"]),
+            "OSAI_ROCKET_BACKEND_URL": "http://127.0.0.1:3000",
+            "OSAI_ROCKET_ADAPTER_HOST": "127.0.0.1",
+            "OSAI_ROCKET_ADAPTER_PORT": "3200",
+        }
     reader = public | required(
         "OSAI_UPLOAD_BUCKET OSAI_UPLOAD_ENDPOINT OSAI_UPLOAD_REGION "
         "OSAI_READER_UPLOAD_ACCESS_KEY OSAI_READER_UPLOAD_SECRET_KEY"
     ) | {"OSAI_READER_MONGO_URL": mongo["OSAI_READER_MONGO_URL"]}
     rocket = public | {
         "MONGO_URL": mongo["MONGO_URL"],
-        "Accounts_OAuth_Custom_Osai_url": origin,
-        "Accounts_OAuth_Custom_Osai_id": adapter["OSAI_ROCKET_CLIENT_ID"],
-        "Accounts_OAuth_Custom_Osai_secret": adapter["OSAI_ROCKET_CLIENT_SECRET"],
-        "Accounts_OAuth_Custom_Osai_merge_users": "false",
-        "OVERWRITE_SETTING_Accounts_OAuth_Custom-Osai-merge_users": "false",
         "OVERWRITE_SETTING_Site_Url": origin,
-        "OVERWRITE_SETTING_Accounts_OAuth_Custom-Osai-url": origin,
         "OVERWRITE_SETTING_FileUpload_Storage_Type": "AmazonS3",
         "OVERWRITE_SETTING_FileUpload_S3_Bucket": reader["OSAI_UPLOAD_BUCKET"],
         "OVERWRITE_SETTING_FileUpload_S3_BucketURL": reader["OSAI_UPLOAD_ENDPOINT"],
@@ -174,6 +173,22 @@ def start(mongo, directory):
         "AWS_REQUEST_CHECKSUM_CALCULATION": "WHEN_REQUIRED",
         "AWS_RESPONSE_CHECKSUM_VALIDATION": "WHEN_REQUIRED",
     }
+    if guest_only:
+        for key in list(rocket):
+            if key.startswith("Accounts_OAuth_Custom_Osai"):
+                del rocket[key]
+        rocket["OVERWRITE_SETTING_Accounts_OAuth_Custom-Osai"] = "false"
+        reader["OSAI_ROCKET_GUEST_ONLY"] = "true"
+    else:
+        rocket.update({
+            "OVERWRITE_SETTING_Accounts_OAuth_Custom-Osai": "true",
+            "Accounts_OAuth_Custom_Osai_url": origin,
+            "Accounts_OAuth_Custom_Osai_id": adapter["OSAI_ROCKET_CLIENT_ID"],
+            "Accounts_OAuth_Custom_Osai_secret": adapter["OSAI_ROCKET_CLIENT_SECRET"],
+            "Accounts_OAuth_Custom_Osai_merge_users": "false",
+            "OVERWRITE_SETTING_Accounts_OAuth_Custom-Osai-merge_users": "false",
+            "OVERWRITE_SETTING_Accounts_OAuth_Custom-Osai-url": origin,
+        })
     if os.environ.get("OSAI_ROCKET_PRIVATE_BOOTSTRAP") == "true":
         rocket["RC_DISABLE_STATISTICS_REPORTING"] = "true"
     for name in ("ADMIN_USERNAME", "ADMIN_NAME", "ADMIN_PASS", "NODE_EXTRA_CA_CERTS"):
@@ -181,10 +196,11 @@ def start(mongo, directory):
             rocket[name] = os.environ[name]
     commands = [
         (["docker-entrypoint.sh", "node", "main.js"], rocket),
-        ([sys.executable, "-u", str(BASE / "adapter.py")], adapter),
         ([sys.executable, "-u", str(BASE / "reader" / "reader.py")], reader),
         (["nginx", "-e", "/dev/null", "-c", str(BASE / "nginx.conf"), "-g", "daemon off;"], public),
     ]
+    if not guest_only:
+        commands.insert(1, ([sys.executable, "-u", str(BASE / "adapter.py")], adapter))
     children = []
 
     def stop(*_):

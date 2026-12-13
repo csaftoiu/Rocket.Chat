@@ -188,3 +188,19 @@ Keep the incumbent workspace and data in place. Start the new workspace
 without copying accounts, mappings, rooms, posts, or attachments. Before
 users write to the new workspace, rollback is a routing change back to the
 incumbent. After they write, the two workspaces have independent state.
+
+## Guest-only launch
+
+The hosted configuration sets `OSAI_ROCKET_GUEST_ONLY=true`. The Worker
+redirects `/` to `/public/` and allows only GET and HEAD for the public
+reader, its stylesheet, public channel and thread views, and verified public
+attachments. It rejects WebSockets, native login, registration, and admin
+or write APIs, including when a bootstrap token is configured. The launcher
+omits the OAuth adapter and its profile poller together. Leave their OAuth,
+sync-account and adapter-database bindings unset. Stock Rocket and the reader
+still require their own Mongo TLS/SCRAM identities and R2 credentials.
+
+Before re-enabling identity, verify the approved provisioning path, install
+the dedicated identity bindings, and stop the old container. Set
+`OSAI_ROCKET_GUEST_ONLY=false` and start the replacement privately for
+acceptance before opening its broader routes.
