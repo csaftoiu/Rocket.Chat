@@ -202,7 +202,11 @@ def start(mongo, directory):
     commands = [
         (["docker-entrypoint.sh", "node", "--dns-result-order=ipv4first", "main.js"], rocket, 27),
         ([sys.executable, "-u", str(BASE / "reader" / "reader.py")], reader, 28),
-        (["nginx", "-e", "/dev/null", "-c", str(BASE / "nginx.conf"), "-g", "daemon off;"], public, 29),
+        (
+            ["nginx", "-e", "/dev/null", "-p", str(directory) + "/", "-c", str(BASE / "nginx.conf"), "-g", "daemon off;"],
+            public,
+            29,
+        ),
     ]
     if not guest_only:
         commands.insert(1, ([sys.executable, "-u", str(BASE / "adapter.py")], adapter, 30))
