@@ -1,0 +1,23 @@
+[Unit]
+Description=OSAID Rocket.Chat MongoDB replica set
+
+[Container]
+Image=docker.io/mongodb/mongodb-community-server:8.0.40-ubi8@sha256:6cba94afcfcf593813ae4e2d0bdcb6b4b5884c2879f6fb0eb2f0643503c13220
+ContainerName=osaid-mongo
+Pull=never
+Network=none
+UserNS=keep-id
+Volume=%h/.local/share/osaid-mongo/data:/data/db:rw
+Volume=%h/.local/share/osaid-mongo/tls:/run/mongo-tls:ro
+Entrypoint=mongod
+Exec=--bind_ip 127.0.0.1 --port 27018 --replSet osaid --wiredTigerCacheSizeGB 0.25 --keyFile /run/mongo-tls/replica.key --tlsMode requireTLS --tlsCertificateKeyFile /run/mongo-tls/server.pem --tlsCAFile /run/mongo-tls/ca.pem --tlsCRLFile /run/mongo-tls/crl.pem
+
+[Service]
+Restart=on-failure
+TimeoutStopSec=45
+CPUQuota=100%
+MemoryMax=2G
+MemorySwapMax=0
+
+[Install]
+WantedBy=default.target
