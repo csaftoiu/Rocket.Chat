@@ -79,7 +79,7 @@ body, body *:not(code):not(pre):not(kbd):not(samp):not(code *):not(pre *):not(.k
 
 /* Shared OSAI site bar (osai/sso/session.js), identical to the other three sites. The band is reserved from the
    first paint so the app never shifts when the bar's links arrive. */
-:root { --osai-bar-h: 49px; }
+:root { --osai-bar-h: 45px; }
 #react-root { position: fixed !important; inset: var(--osai-bar-h) 0 0 0 !important; height: auto !important; }
 /* osai/sso/session.js: the previous account stays out of sight while a shared sign-out is applied. */
 .osai-held #react-root { visibility: hidden !important; }
@@ -87,11 +87,12 @@ body::before { content: ''; position: fixed; inset: 0 0 auto 0; height: var(--os
   border-bottom: 1px solid var(--osai-rule); box-sizing: border-box; }
 .osai-bar { position: fixed; inset: 0 0 auto 0; z-index: 10; box-sizing: border-box; min-height: var(--osai-bar-h);
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 1rem;
-  padding-inline: max(clamp(1.1rem, 0.6rem + 2.4vw, 2.5rem), calc((100vw - 1240px) / 2));
+  /* The other sites' 1240px column and its gutters, so the links start at the same x. */
+  padding-inline: calc(max(0px, (100vw - 1240px) / 2) + clamp(1.1rem, 0.6rem + 2.4vw, 2.5rem));
   background: var(--osai-ivory); border-bottom: 1px solid var(--osai-rule);
   font: 600 .875rem/1.2 var(--osai-sans); }
 .osai-bar div { display: flex; flex-wrap: wrap; gap: 0 1rem; }
-.osai-bar a { display: inline-flex; align-items: center; min-height: 44px; padding-inline: .35rem; border-radius: 4px;
+.osai-bar a { display: inline-flex; align-items: center; min-height: 44px; padding-inline: 0; border-radius: 4px;
   color: var(--osai-navy-900) !important; text-decoration: none; }
 /* The site links keep their Public Sans widths (as on the Forum) while a fallback font shows, so Rocket.Chat's link
    does not move when the web font arrives. */
@@ -109,9 +110,6 @@ body::before { content: ''; position: fixed; inset: 0 0 auto 0; height: var(--os
 /* Narrow screens: the Forum's layout (osaiSiteStrip.module.css @ c47bc92). One row down to 561px; below, the four
    sites in two columns and the account links stacked on the right, two 44px rows signed in or out, so the band's
    height is known from the first paint. */
-@media (max-width: 624px) {
-  .osai-bar a { padding-inline: 0; }
-}
 @media (min-width: 561px) and (max-width: 624px) {
   .osai-bar, .osai-bar div { column-gap: clamp(8px, 12.5vw - 62px, 16px); }
 }

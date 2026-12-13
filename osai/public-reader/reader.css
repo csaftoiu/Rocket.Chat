@@ -14,7 +14,7 @@ header nav { max-width: 1240px; margin: auto; padding-inline: clamp(1.1rem, 0.6r
     display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 1rem;
     font-size: .875rem; font-weight: 600; }
 header nav div { display: flex; flex-wrap: wrap; gap: 0 1rem; }
-header a { display: inline-flex; align-items: center; min-height: 44px; padding-inline: .35rem; border-radius: 4px;
+header a { display: inline-flex; align-items: center; min-height: 44px; padding-inline: 0; border-radius: 4px;
     color: #0a1730; text-decoration: none; }
 /* Fixed Public Sans widths, so nothing moves when the web font arrives (as on the Forum and the Rocket.Chat bar). */
 header a { white-space: nowrap; box-sizing: content-box; }
@@ -25,9 +25,6 @@ header nav div:first-child a:nth-child(4) { width: 96px; } /* as on Mattermost *
 header a[href*="/sso/account"], header a[href*="/sso/signout"] { width: 56px; }
 header a[href*="/sso/signin"] { width: 46px; }
 /* Narrow screens: the Forum's layout (see theme/osai.css). */
-@media (max-width: 624px) {
-    header a { padding-inline: 0; }
-}
 @media (min-width: 561px) and (max-width: 624px) {
     header nav, header nav div { column-gap: clamp(8px, 12.5vw - 62px, 16px); }
 }
