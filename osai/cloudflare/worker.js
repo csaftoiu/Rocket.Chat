@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { readerHandoff } from "../public-reader/handoff.js";
+import { osaiBoot } from "./boot.js";
 
 const port = 8080;
 const origin = "chat.osaid.io";
@@ -362,7 +363,14 @@ export default {
       // for Rocket.Chat's own cold start.
       return new Response(null, { status: 302, headers: { "Location": "/public/", "Cache-Control": "no-store" } });
     }
-    const forwarded = new Request(request);
+    const members = modeOf(env) === "members";
+    if (members && url.pathname === bootPath && ["GET", "HEAD"].includes(request.method)) {
+      return new Response(request.method === "GET" ? bootScript : null, { headers: {
+        "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "public, max-age=300",
+        "X-Content-Type-Options": "nosniff",
+      } });
+    }
+    const forwarded = new Request(members ? withoutCredentialReturn(url) : url, request);
     forwarded.headers.delete(bootstrapHeader);
     if (cookies.values.length) {
       if (cookies.rest) forwarded.headers.set("Cookie", cookies.rest);
@@ -372,18 +380,84 @@ export default {
     forwarded.headers.delete("X-Forwarded-For");
     const client = request.headers.get("CF-Connecting-IP");
     if (client) forwarded.headers.set("X-Forwarded-For", client);
-    // Members mode: the reader's page script also leads into the signed-in app (public-reader/handoff.js), without
-    // a new workspace image. Guest-only and bootstrap answers stay the image's own.
-    const handoff = modeOf(env) === "members" && request.method === "GET" && url.pathname === "/public/return.js";
-    if (handoff) forwarded.headers.set("Accept-Encoding", "identity");
+    const kind = members ? pageKind(request, url) : null;
+    if (kind) forwarded.headers.set("Accept-Encoding", "identity");
     const response = await env.ROCKET.getByName("workspace").fetch(forwarded);
-    return handoff && response.status === 200 ? withHandoff(response) : response;
+    const html = (response.headers.get("Content-Type") ?? "").startsWith("text/html");
+    if (!kind || response.status !== 200 || (kind !== "reader") !== html) return response;
+    const headers = new Headers(response.headers);
+    // A changed body: the image's validators would describe the original.
+    for (const name of ["Content-Length", "Content-Encoding", "ETag", "Last-Modified"]) headers.delete(name);
+    return new Response(rewrites[kind](await response.text()), { status: 200, headers });
   },
 };
 
-async function withHandoff(response) {
-  const headers = new Headers(response.headers);
-  headers.delete("Content-Length");
-  headers.delete("Content-Encoding");
-  return new Response(`${await response.text()}\n(${readerHandoff})();\n`, { status: 200, headers });
+// Members mode, without a new workspace image: what the Worker adds to the image's own answers.
+// - Every native page: the start-up watch (boot.js) first in <head>, a mobile viewport (Rocket.Chat's own, which its
+//   app adds only once started) where the page has none, and a visible notice when JavaScript is off.
+// - The adapter's silent sign-in page: a neutral status and no Sign in link while it passes.
+// - The public reader's page script: the handoff into the signed-in app (public-reader/handoff.js).
+// - The sign-in, sign-out and silent sign-in routes: never a credential in the page they return to (below).
+// Browser code is written as functions and served as their source. The bundler may wrap inner functions in its
+// __name() helper (keep_names), which exists only in the Worker: each served copy brings a no-op one.
+const served = fn => `(function () {\nvar __name = function (target) { return target; };\n(${fn})();\n})();\n`;
+const bootPath = "/osai-boot.js";
+const bootScript = served(osaiBoot);
+const viewport = '<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">';
+const noscript = '<noscript><p style="position:fixed;z-index:20;left:0;right:0;top:calc(var(--osai-bar-h, 45px) + 1.5rem);'
+  + 'margin:0 auto;width:min(28rem,calc(100vw - 2rem));padding:1rem 1.25rem;box-sizing:border-box;background:#fff;'
+  + 'color:#14213d;border:1px solid rgba(0,0,0,.15);border-radius:8px;font:400 .9rem/1.5 system-ui,sans-serif">'
+  + 'Rocket.Chat needs JavaScript, which is turned off in this browser. '
+  + '<a href="/public/" style="color:inherit;font-weight:600">Read public channels</a></p></noscript>';
+const notNative = /^\/(?:auth|oauth|_oauth|api|sockjs|websocket|__meteor__|file-upload|avatar|public|osai-theme)(?:[/?#]|$)/i;
+
+function pageKind(request, url) {
+  if (request.method !== "GET" || request.headers.has("Upgrade")) return null;
+  if (url.pathname === "/public/return.js") return "reader";
+  if (url.pathname === "/auth/osai/login") return "signin";
+  const dest = request.headers.get("Sec-Fetch-Dest");
+  const page = dest ? dest === "document" : (request.headers.get("Accept") ?? "").includes("text/html");
+  return page && !notNative.test(url.pathname) ? "native" : null;
+}
+
+const rewrites = {
+  native(html) {
+    const head = /<head(?:\s[^>]*)?>/i.exec(html);
+    const body = /<body(?:\s[^>]*)?>/i.exec(html);
+    if (!head || !body || body.index < head.index) return html;
+    const atHead = head.index + head[0].length;
+    const atBody = body.index + body[0].length;
+    const added = (/<meta[^>]+name=["']?viewport/i.test(html) ? "" : viewport)
+      + `<script src="${bootPath}" referrerpolicy="no-referrer"></script>`;
+    return html.slice(0, atHead) + added + html.slice(atHead, atBody) + noscript + html.slice(atBody);
+  },
+  signin: html => html
+    .replace("<title>Signing in</title>", "<title>Opening Rocket.Chat</title>")
+    .replace('role="status">Signing in…</p>', 'role="status">Opening Rocket.Chat…</p>')
+    .replace("</style>", '.osai-bar a[data-osai="signin"]{visibility:hidden}</style>'),
+  reader: script => `${script}\n${served(readerHandoff)}`,
+};
+
+// The page a sign-in or sign-out returns to travels on to the shared sign-in (another origin) and into this tab's
+// storage: a login code or session credential in it (a page left from Rocket.Chat's OAuth landing) is dropped here.
+const returnRoutes = new Set(["/auth/osai/login", "/auth/osai/signin", "/auth/osai/signout"]);
+const credentialName = /^(?:loginCode|loginClient|resumeToken|rc_token|rc_uid)$/i;
+const credentialFragment = /[#&?](?:loginCode|loginClient|resumeToken|rc_token|rc_uid)=/i;
+
+function withoutCredentialReturn(url) {
+  if (!returnRoutes.has(url.pathname) || !url.searchParams.has("return")) return url;
+  let target;
+  try {
+    target = new URL(url.searchParams.get("return"));
+  } catch {
+    return url; // not an absolute address: the adapter refuses it
+  }
+  const names = [...target.searchParams.keys()].filter(name => credentialName.test(name));
+  const fragment = credentialFragment.test(target.hash);
+  if (!names.length && !fragment) return url;
+  names.forEach(name => target.searchParams.delete(name));
+  if (fragment) target.hash = "";
+  const clean = new URL(url);
+  clean.searchParams.set("return", target.href);
+  return clean;
 }

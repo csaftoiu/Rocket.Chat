@@ -156,6 +156,12 @@ except the bare origin `/`, which shows a signed-out visitor the public reader (
 Worker adds `public-reader/handoff.js` to the reader's page script: its Sign in goes through the shared sign-in to
 the page's native view (`/home` for the index, the channel or thread otherwise), and a reader tab kept open while the
 browser signs in elsewhere opens that view once, while visible. Guest-only mode keeps the reader as it is.
+In members mode the Worker also puts `cloudflare/boot.js` (served at `/osai-boot.js`) first in every native page,
+with the mobile viewport if missing and a visible JavaScript-off message: if the app fails to download or start, or
+is still loading after 15 s, a notice names the stage reached and offers a fresh silent sign-in back to the page
+(credentials and credential fragments removed) and the public reader; it never reloads, signs out or clears storage.
+The adapter's silent sign-in page shows "Opening Rocket.Chat…" without its Sign in link, and sign-in and sign-out
+return addresses lose any login code before they reach the workspace.
 This keeps sign-ins within Rocket.Chat's stock per-address OAuth limit (10 requests a minute over `/oauth` and
 `/_oauth`; a sign-in uses two). A gate refuses requests once the browser's hint differs from the one its sign-in
 landed with (the provider clears it on sign-out). Rocket.Chat sessions from before the gate are refused. The adapter follows the provider's profile feed, without writing anything to Rocket.Chat: an ended

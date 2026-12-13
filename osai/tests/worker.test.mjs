@@ -9,7 +9,8 @@ import test from "node:test";
 const source = (await readFile(new URL("../cloudflare/worker.js", import.meta.url), "utf8"))
   .replace('import { DurableObject } from "cloudflare:workers";',
     "class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }")
-  .replace('"../public-reader/handoff.js"', JSON.stringify(new URL("../public-reader/handoff.js", import.meta.url).href));
+  .replace('"../public-reader/handoff.js"', JSON.stringify(new URL("../public-reader/handoff.js", import.meta.url).href))
+  .replace('"./boot.js"', JSON.stringify(new URL("../cloudflare/boot.js", import.meta.url).href));
 const file = join(await mkdtemp(join(tmpdir(), "osai-worker-")), "worker.mjs");
 await writeFile(file, source);
 globalThis.scheduler = { wait: ms => new Promise(done => setTimeout(done, ms)) };
@@ -55,12 +56,74 @@ test("members mode adds the reader handoff to the reader's page script only", as
     return { body: await response.text(), encoding: sent[0]?.headers.get("Accept-Encoding") };
   };
   const members = await script({});
-  assert.ok(members.body.startsWith("served();\n(function readerHandoff() {"));
-  assert.ok(members.body.endsWith("})();\n"));
+  assert.ok(members.body.startsWith("served();\n(function () {\nvar __name = function (target) { return target; };\n(function readerHandoff() {"));
+  assert.ok(members.body.endsWith("})();\n})();\n"));
   assert.equal(members.encoding, "identity");
   assert.deepEqual(await script({ OSAI_ROCKET_GUEST_ONLY: "true" }), { body: "served();", encoding: "gzip" });
   assert.equal((await script({}, "/public/reader.css")).body, "served();");
   assert.equal((await script({}, "/public/return.js", { status: 404 })).body, "served();");
+});
+
+async function served(path, { headers = {}, env = {}, body = "", type = "text/html; charset=utf-8" } = {}) {
+  const sent = [];
+  const ROCKET = { getByName: () => ({ fetch: async request => {
+    sent.push(request);
+    return new Response(body, { headers: { "Content-Type": type, "Content-Length": String(body.length) } });
+  } }) };
+  const response = await worker.fetch(new Request("https://chat.osaid.io" + path, { headers }),
+    { ROCKET, OSAI_ROCKET_MEMBER_ACCESS: "open", ...env });
+  return { response, text: await response.text(), sent: sent[0] };
+}
+
+test("members mode puts the start-up watch first in native pages, and serves it without the workspace", async () => {
+  const page = "<!DOCTYPE html><html><head><title>Rocket</title><script src=\"/a.js?meteor_js_resource=true\"></script></head><body></body></html>";
+  const native = await served("/home?loginCode=c", { headers: { "Sec-Fetch-Dest": "document", "Accept-Encoding": "gzip" }, body: page });
+  const watch = '<script src="/osai-boot.js" referrerpolicy="no-referrer"></script>';
+  const [head, body] = native.text.split("<body>");
+  assert.equal(head, page.split("<body>")[0].replace("<head>",
+    `<head><meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">${watch}`));
+  assert.match(body, /^<noscript><p [^>]+>Rocket\.Chat needs JavaScript[^<]+<a href="\/public\/"[^>]*>Read public channels<\/a><\/p><\/noscript><\/body>/);
+  assert.equal(native.sent.headers.get("Accept-Encoding"), "identity");
+  assert.equal(native.response.headers.get("Content-Length"), null);
+  const withViewport = page.replace("<title>", '<meta name="viewport" content="width=device-width"><title>');
+  assert.ok((await served("/channel/general", { headers: { Accept: "text/html" }, body: withViewport })).text
+    .startsWith(withViewport.split("<body>")[0].replace("<head>", `<head>${watch}`)));
+  for (const [path, options] of [
+    ["/home", { headers: { "Sec-Fetch-Dest": "script" } }],
+    ["/api/info", { headers: { "Sec-Fetch-Dest": "document" } }],
+    ["/public/", { headers: { "Sec-Fetch-Dest": "document" } }],
+    ["/home", { headers: { "Sec-Fetch-Dest": "document" }, type: "application/json" }],
+    ["/home", { headers: { "Sec-Fetch-Dest": "document" }, env: { OSAI_ROCKET_BOOTSTRAP_TOKEN: "t".repeat(32) } }],
+  ]) {
+    const { text, response } = await served(path, { ...options, body: page });
+    if (response.status === 200) assert.equal(text, page, path);
+  }
+  const boot = await served("/osai-boot.js");
+  assert.equal(boot.sent, undefined);
+  assert.ok(boot.text.includes("\n(function osaiBoot() {"));
+  assert.equal(boot.response.headers.get("Content-Type"), "text/javascript; charset=utf-8");
+  assert.equal((await served("/osai-boot.js", { env: { OSAI_ROCKET_GUEST_ONLY: "true" } })).response.status, 404);
+});
+
+test("the silent sign-in page shows a neutral status and no Sign in link", async () => {
+  const page = '<title>Signing in</title><style>a{}</style><body><nav class="osai-bar"><a data-osai="signin">Sign in</a></nav>'
+    + '<p id="osai-wait" role="status">Signing in…</p>';
+  const { text } = await served("/auth/osai/login?return=x", { body: page });
+  assert.equal(text, '<title>Opening Rocket.Chat</title><style>a{}.osai-bar a[data-osai="signin"]{visibility:hidden}</style>'
+    + '<body><nav class="osai-bar"><a data-osai="signin">Sign in</a></nav><p id="osai-wait" role="status">Opening Rocket.Chat…</p>');
+});
+
+test("sign-in and sign-out never carry a login code or credential in their return page", async () => {
+  const forwarded = async path => new URL((await served(path, { body: "" })).sent.url);
+  const dirty = "https://chat.osaid.io/home?loginCode=c&x=1&rc_token=t#resumeToken=r";
+  for (const route of ["/auth/osai/login", "/auth/osai/signin", "/auth/osai/signout"]) {
+    const url = await forwarded(`${route}?${new URLSearchParams({ return: dirty, fragment: "browser" })}`);
+    assert.equal(url.searchParams.get("return"), "https://chat.osaid.io/home?x=1", route);
+    assert.equal(url.searchParams.get("fragment"), "browser");
+  }
+  const clean = "/auth/osai/signout?return=https%3A%2F%2Fchat.osaid.io%2Fchannel%2Fgeneral%3Fmsg%3Dm%23top";
+  assert.equal((await forwarded(clean)).href, "https://chat.osaid.io" + clean);
+  assert.equal((await forwarded("/channel/general?loginCode=c")).search, "?loginCode=c"); // only the sign-in routes
 });
 
 crypto.subtle.timingSafeEqual ??= (a, b) => a.length === b.length && a.every((byte, i) => byte === b[i]); // Workers-only
