@@ -1,3 +1,28 @@
+diff --git a/apps/meteor/client/providers/UserProvider/hooks/useReloadAfterLogin.ts b/apps/meteor/client/providers/UserProvider/hooks/useReloadAfterLogin.ts
+--- a/apps/meteor/client/providers/UserProvider/hooks/useReloadAfterLogin.ts
++++ b/apps/meteor/client/providers/UserProvider/hooks/useReloadAfterLogin.ts
+@@ -1,4 +1,5 @@
+ import type { IUser } from '@rocket.chat/core-typings';
++import type { LocationPathname } from '@rocket.chat/ui-contexts';
+ import { useRouter } from '@rocket.chat/ui-contexts';
+ import { useEffect, useRef } from 'react';
+ 
+@@ -25,11 +26,10 @@
+ 
+ 			const roomType = roomCoordinator.getRouteNameIdentifier(routeName);
+ 			if (roomType) {
+-				router.navigate({
+-					name: routeName,
+-					params: router.getRouteParameters(),
+-					search: router.getSearchParameters(),
+-				});
++				// OSAI Defense: reopen the room at its exact current address (query bytes and fragment included) in place,
++				// so a deep link restored after sign-in survives and no second history entry is added.
++				const { pathname, search, hash } = window.location;
++				router.navigate(`${pathname.replace(/^\/+/, '/')}${search}${hash}` as LocationPathname, { replace: true });
+ 			}
+ 		}
+ 		// Purposely not cleaning up usernameRef - it needs to be persistent when logging out/in
 diff --git a/apps/meteor/server/api/ApiClass.ts b/apps/meteor/server/api/ApiClass.ts
 index bf52506..e0b2b8e 100644
 --- a/apps/meteor/server/api/ApiClass.ts

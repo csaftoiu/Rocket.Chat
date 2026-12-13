@@ -130,7 +130,7 @@ function probesFor(pathname, guestOnly) {
 const inactivityTimeout = 15 * 60 * 1000;
 const renewEvery = 10 * 60 * 1000;
 // Change whenever the container image changes (Rocket.Chat, the osai/ layer or the Dockerfile).
-const imageRelease = "rocket-8.9.2+osai-sso.2";
+const imageRelease = "rocket-8.9.2+osai-sso.3";
 
 function modeOf(env) {
   if (env.OSAI_ROCKET_GUEST_ONLY === "true") return "guest";

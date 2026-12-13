@@ -31,7 +31,10 @@ token only when the account's `services.osai.id` equals that header. Any other
 token answers as if it were invalid. Logins over the WebSocket carry the header
 only with Meteor's stock `DDP_TRANSPORT=uws`; the default SockJS transport drops
 it. The launcher sets both variables with sign-in on and leaves the check off in
-private bootstrap. `rocket-patch/build.sh` builds the whole patched Meteor bundle
+private bootstrap. In the client, the same patch makes the room reload that
+follows a sign-in (`useReloadAfterLogin`) keep the room's exact current address,
+query and fragment included, in place, so the page a sign-in returns to stays
+exact and gains no extra history entry. `rocket-patch/build.sh` builds the whole patched Meteor bundle
 (server and client) from the pinned source in an official Node image, and
 `rocket-patch/image.sh` turns it into the runtime image with Rocket.Chat's own
 Debian recipe on Debian 13 (uws needs its glibc).
