@@ -87,7 +87,7 @@ The token enters only the cloudflared child environment. The process has an
 empty search path, an ephemeral home, and no console output. It listens on
 `127.0.0.1:27018` inside the container. The outbound connector reaches the
 dedicated Mongo origin on its own loopback. Keep the public Worker ingress
-limited to its existing HTTP port. Configure all three Mongo URLs with
+limited to its existing HTTP port. Configure both Mongo URLs with
 `mongodb://` and the single seed `localhost:27018`, and configure the replica
 to advertise that same address. Its certificate must verify for `localhost`.
 The Mongo drivers still perform mutual TLS inside the Access stream.
@@ -164,53 +164,43 @@ Rocket rejects posting as `restricted-workspace` when its air-gap guard applies.
 A seeded synthetic message can test public attachment reads separately. Prove
 ordinary message posting on an authorized fixture before announcing readiness.
 
-## Launch a fresh workspace
+## Launch a fresh workspace (v3: gated sign-in)
 
-1. Provision empty Rocket and adapter databases with separate scoped users, a
-   fresh private attachment bucket, and a Mattermost client for the exact
-   canonical Rocket callback.
-2. Leave the target Worker without public routes or a preview hostname. Set
+The v3 rollout uses no profile-sync account, no adapter database and no
+permission or role changes; the provider (Mattermost) account it uses is the
+OAuth client registered for the callback, with no extra privileges.
+
+1. Provision an empty Rocket database with its scoped user, the reader's
+   read-only user, a fresh private attachment bucket, and a Mattermost client
+   for the exact canonical Rocket callback.
+2. Private bootstrap, Worker without public routes or a preview hostname: set
    Worker secrets `OSAI_ROCKET_BOOTSTRAP_TOKEN` (at least 32 randomly generated
-   characters), `ADMIN_USERNAME` (`rcadmin`), `ADMIN_NAME`, and `ADMIN_PASS`.
-   Set `OSAI_ROCKET_SYNC_USER` to `osai-sync` and give it a separate password.
-   The adapter reserves both usernames from OAuth. The target Worker permits only
-   authenticated provisioning API calls in this mode. OAuth is inaccessible
-   and stock reporting is suppressed in the container.
-3. Start the operator caller in your release checkout. It listens only on
-   loopback and uses a remote service binding to the route-free target Worker.
-   Keep the caller local and stop it after provisioning.
+   characters), `ADMIN_USERNAME` (`rcadmin`), `ADMIN_NAME` and `ADMIN_PASS`.
+   Stock Rocket.Chat creates `rcadmin` on the empty workspace. The Worker then
+   admits only the token-authenticated operator REST calls; the gate is open,
+   the identity check is off, OAuth is inaccessible and stock reporting is
+   suppressed. The adapter refuses OAuth sign-in as `rcadmin` and `rocket.cat`.
+   Use the loopback operator caller only for administration:
 
    ```sh
    wrangler dev --config osai/cloudflare/bootstrap/wrangler.jsonc --ip 127.0.0.1 --port 0 --inspector-port 0 --show-interactive-dev-session=false
    ```
 
-   Use the allocated port and a mode-0600 file containing the bootstrap token,
-   admin username/password, and sync username/password as plain `KEY=value`
-   entries.
-
-   ```sh
-   python3 -I osai/deploy/provision.py --profile-sync-only "http://127.0.0.1:$rocket_bootstrap_port" < "$rocket_bootstrap_env"
-   ```
-
-   Stock 8.9.2 Community creates Rocket.Cat with the built-in `bot` role
-   on an empty workspace. The provisioner requires the role to be exclusive
-   to the sync account before granting profile edit permissions. It stops
-   before changing users or permissions when it finds the stock assignment,
-   including on repeat attempts. Keep the candidate unrouted until a
-   supported exclusive-role setup has been tested. A dedicated custom role
-   requires a licensed plan.
-4. Stop the loopback caller, wait for the private instance to stop, and verify
-   shutdown before removing the bootstrap token and the three admin secrets.
-   This scheduling policy can retain an already-running container across
-   Worker updates. Start a fresh public-mode container through a separate private
-   acceptance binding before attaching the public route.
-5. The first successful login binds the active Mattermost subject to a newly
-   created ordinary Rocket account. The canonical launcher disables username
-   merging at bootstrap and on subsequent starts. Before admitting users,
-   verify first and repeated login with a synthetic active identity, rejection
-   of an inactive identity, the ordinary posting gate above, an authenticated
-   private file roundtrip, and browser WebSocket reconnect. Check that the
-   ordinary login receives no administrative role.
+3. Stop the caller, wait for the private instance to stop, verify shutdown, then
+   remove the bootstrap token and the three admin secrets. The scheduling policy
+   can retain a running container across Worker updates.
+4. Build the sign-in image: `rocket-patch/build.sh <Rocket.Chat checkout at
+   8.9.2> <out>` (source to bundle), `rocket-patch/image.sh <checkout>
+   <out>/bundle.tar.gz <tag>` (Rocket.Chat's Debian recipe), then the OSAI layer
+   from `Dockerfile.identity` with `--build-arg ROCKET_IMAGE=<tag>`. The
+   launcher refuses sign-in mode on a server without the identity patch.
+5. Start a fresh sign-in container through a separate private acceptance
+   binding before attaching the public route. The first login creates an
+   ordinary Rocket account bound to the Mattermost id. Before admitting users,
+   verify: first and repeated sign-in, a deactivated identity refused, account
+   switching and stale tabs refused, the ordinary posting gate above, an
+   authenticated private file roundtrip, WebSocket reconnect, and that the
+   ordinary login has no administrative role.
 
 Keep the incumbent workspace and data in place. Start the new workspace
 without copying accounts, mappings, rooms, posts, or attachments. Before
@@ -219,17 +209,17 @@ incumbent. After they write, the two workspaces have independent state.
 
 ## Guest-only launch
 
-The hosted configuration sets `OSAI_ROCKET_GUEST_ONLY=true`. The Worker
-redirects `/` to `/public/` and allows only GET and HEAD for the public
-reader, its stylesheet, public channel and thread views, and verified public
-attachments. It rejects WebSockets, native login, registration, and admin
-or write APIs, including when a bootstrap token is configured. The launcher
-omits the OAuth adapter and its profile poller together. Leave their OAuth,
-sync-account and adapter-database bindings unset. Stock Rocket and the reader
-still require their own Mongo TLS/SCRAM identities and R2 credentials.
+The hosted configuration sets `OSAI_ROCKET_GUEST_ONLY=true` and keeps the stock
+Alpine image (`Dockerfile`). The Worker redirects `/` to `/public/` and allows
+only GET and HEAD for the public reader, its stylesheet, public channel and
+thread views, and verified public attachments. It rejects WebSockets, native
+login, registration, and admin or write APIs, including when a bootstrap token
+is configured. The launcher omits the OAuth adapter and the connection proxy.
+Leave the OAuth bindings unset. Stock Rocket and the reader still require their
+own Mongo TLS/SCRAM identities and R2 credentials.
 
-Before re-enabling identity, verify the approved provisioning path, install
-the dedicated identity bindings, and stop the old container. Set
+Before enabling sign-in, follow the v3 steps above: install the identity
+bindings, build the sign-in image, stop the old container, set
 `OSAI_ROCKET_GUEST_ONLY=false` and start the replacement privately for
 acceptance before opening its broader routes.
 
@@ -272,3 +262,13 @@ hold itself: deploy it with the maintenance variable, wait for `stopped`, then
 deploy without it. Roll back the same way: hold until `stopped`, then deploy the
 earlier Worker. A Worker without this hold ignores the record and would adopt
 whatever container is running.
+
+## Legacy profile-sync bootstrap (not part of v3)
+
+Before the gate, the launch created a profile-sync account (`OSAI_ROCKET_SYNC_USER`
+`osai-sync`) and ran `osai/deploy/provision.py --profile-sync-only` through the
+operator caller to grant it profile edit permissions in the built-in `bot` role.
+That provisioner stops when stock Rocket.Cat holds the `bot` role, which it
+does on every empty 8.9.2 workspace, so the step never completed; the gated v3
+rollout replaces it and grants nothing. The script and the Podman installer
+(`osai/deploy`) remain for the legacy hosts only.

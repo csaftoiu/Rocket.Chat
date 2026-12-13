@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 BASE = Path("/opt/osai")
+APP = Path("/app/bundle/programs/server/app/app.js")  # Rocket.Chat's server application module
 MONGO_ADDRESS = "localhost:27018"
 MONGO_CLIENTS = {
     "MONGO_URL": "OSAI_ROCKET_MONGO_TLS_CLIENT_PEM",
@@ -238,9 +239,10 @@ def start(mongo, directory):
             # The adapter's gate holds a provider login for at most as long as a Rocket.Chat login token lives.
             "OVERWRITE_SETTING_Accounts_LoginExpiration": "1",
             # The patched server (rocket-patch/) accepts a login or login token only for the provider user the
-            # gate vouches for in X-OSAI-Provider-User. TODO(transport): logins over the WebSocket see that header
-            # only with Meteor's uws transport, which the stock Alpine image cannot load (uWS needs glibc).
+            # gate vouches for in X-OSAI-Provider-User. Logins over the WebSocket see that header only with
+            # Meteor's uws transport (glibc image from rocket-patch/image.sh); SockJS drops it.
             "OSAI_PROVIDER_IDENTITY": "required",
+            "DDP_TRANSPORT": "uws",
             **custom_scripts(public),
         })
     if os.environ.get("OSAI_ROCKET_PRIVATE_BOOTSTRAP") == "true":
@@ -248,6 +250,9 @@ def start(mongo, directory):
         if not guest_only:
             adapter["OSAI_ROCKET_PRIVATE_BOOTSTRAP"] = "true"
             del rocket["OSAI_PROVIDER_IDENTITY"]
+    if rocket.get("OSAI_PROVIDER_IDENTITY") and b"OSAI_PROVIDER_IDENTITY" not in APP.read_bytes():
+        # Sign-in on a stock server would accept any account's token: never start it.
+        raise ValueError("Sign-in needs the provider-identity Rocket.Chat build")
     for name in ("ADMIN_USERNAME", "ADMIN_NAME", "ADMIN_PASS", "NODE_EXTRA_CA_CERTS"):
         if name in os.environ:
             rocket[name] = os.environ[name]
