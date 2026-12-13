@@ -238,10 +238,9 @@ def start(mongo, directory):
             # The adapter's gate holds a provider login for at most as long as a Rocket.Chat login token lives.
             "OVERWRITE_SETTING_Accounts_LoginExpiration": "1",
             # The patched server (rocket-patch/) accepts a login or login token only for the provider user the
-            # gate vouches for in X-OSAI-Provider-User. Meteor's stock uws transport passes that header to logins
-            # over the WebSocket; its default SockJS transport drops it.
+            # gate vouches for in X-OSAI-Provider-User. TODO(transport): logins over the WebSocket see that header
+            # only with Meteor's uws transport, which the stock Alpine image cannot load (uWS needs glibc).
             "OSAI_PROVIDER_IDENTITY": "required",
-            "DDP_TRANSPORT": "uws",
             **custom_scripts(public),
         })
     if os.environ.get("OSAI_ROCKET_PRIVATE_BOOTSTRAP") == "true":
