@@ -15,6 +15,10 @@ using their own entry point.
 
 ## Runtime bindings
 
+For inert staging, leave all bindings unset and leave the Worker without a
+route. The container cannot start until every required binding is supplied.
+Next steps involving private or public traffic require separate approval.
+
 Give each Mongo client its own account. Provide a replica-set TLS connection
 to MongoDB 8 and validate DNS discovery, hostname verification, access to each
 advertised member and change-stream delivery from the actual Container.
@@ -126,13 +130,13 @@ ordinary message posting on an authorized fixture before announcing readiness.
    python3 -I osai/deploy/provision.py --profile-sync-only "http://127.0.0.1:$rocket_bootstrap_port" < "$rocket_bootstrap_env"
    ```
 
-   Stock Community reserves custom roles for paid plans. Before assigning
-   profile edit permissions to the built-in `bot` role, the command verifies
-   that no other account holds it. It stops before granting permissions if the
-   role is shared, including if stock has assigned it to Rocket.Cat. Resolve
-   that prerequisite before opening shared profile synchronization. Keep the
-   reserved administrator separate and verify the service account can update
-   an ordinary user before enabling OAuth.
+   Stock 8.9.2 Community creates Rocket.Cat with the built-in `bot` role
+   on an empty workspace. The provisioner requires the role to be exclusive
+   to the sync account before granting profile edit permissions. It stops
+   before changing users or permissions when it finds the stock assignment,
+   including on repeat attempts. Keep the candidate unrouted until a
+   supported exclusive-role setup has been tested. A dedicated custom role
+   requires a licensed plan.
 4. Stop the loopback caller, wait for the private instance to stop, and verify
    shutdown before removing the bootstrap token and the three admin secrets.
    This scheduling policy can retain an already-running container across
