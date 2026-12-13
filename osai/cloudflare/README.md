@@ -37,6 +37,39 @@ message in a public room, and repeats the check before sending bytes. Keep
 the bucket private. Keep runtime credentials outside Git and build arguments.
 Worker and Nginx request logging should remain disabled for OAuth callback URLs.
 
+## Stock usage reports and posting
+
+The approved `chat.osaid.io` configuration continues Rocket.Chat 8.9.2's
+standard usage reports, as the incumbent does. Keep
+`RC_DISABLE_STATISTICS_REPORTING` unset in the stock Rocket process. Only
+`RC_DISABLE_STATISTICS_REPORTING=true` (case-insensitive) disables that
+reporter. The legacy `OVERWRITE_SETTING_Statistics_reporting=false` and
+`OVERWRITE_SETTING_Register_Server=false` settings do not control it. The
+Cloudflare launcher already leaves the process flag unset, so the approved
+behavior requires no runtime change.
+
+The workspace sends its public URL, installation identifier and stock usage
+statistics, including aggregate user, room and message counts, to Rocket.Chat
+at `https://collector.rocket.chat/`. Stock checks at startup and daily and
+can reuse a recent receipt. An offline license also suppresses transmission.
+The trade-off is that Rocket.Chat receives these
+statistics and, without a valid license, ordinary posting depends on a valid
+collector receipt. An absent, invalid or expired receipt causes
+`restricted-workspace`. The stock gate expires receipts after ten UTC days.
+Cloud registration is separate.
+
+Before opening the new workspace to users, verify that the launched stock
+instance is unrestricted and that an authorized synthetic account can post
+an ordinary message. Verify this only in an explicitly authorized release
+smoke. Keep isolated development fixtures offline, or set
+`RC_DISABLE_STATISTICS_REPORTING=true` directly on their stock Rocket
+process. An isolated fixture can verify reads and attachments while posting
+is restricted.
+
+[Stock reporting schedule](https://github.com/RocketChat/Rocket.Chat/blob/8.9.2/apps/meteor/server/cron/usageReport.ts)
+and [collector payload](https://github.com/RocketChat/Rocket.Chat/blob/8.9.2/apps/meteor/server/lib/statistics/functions/sendUsageReport.ts).
+[Stock posting gate](https://github.com/RocketChat/Rocket.Chat/blob/8.9.2/ee/packages/license/src/AirGappedRestriction.ts).
+
 ## Validation
 
 From the repository root, an offline Worker-only check is
