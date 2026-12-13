@@ -99,10 +99,25 @@ body::before { content: ''; position: fixed; inset: 0 0 auto 0; height: var(--os
 .osai-bar div:first-child a:nth-child(1) { width: 64px; }
 .osai-bar div:first-child a:nth-child(2) { width: 107px; }
 .osai-bar div:first-child a:nth-child(3) { width: 93px; }
-/* The account slot likewise (Public Sans 600 at 14px: 55, 55 and 45 px, with the same margin as above). */
-.osai-bar div:last-child a:not([data-osai]) { width: 66px; }
-.osai-bar a[data-osai='signout'] { width: 66px; }
-.osai-bar a[data-osai='signin'] { width: 54px; }
+/* The account slot likewise (Public Sans 600 at 14px: 55.4, 55.3 and 45.2 px). */
+.osai-bar a[href*='/sso/account'], .osai-bar a[data-osai='signout'] { width: 56px; }
+.osai-bar a[data-osai='signin'] { width: 46px; }
 .osai-bar a:hover { background: #f4efe3; }
 .osai-bar a:focus-visible { outline: 2px solid var(--osai-blue); outline-offset: 1px; box-shadow: none !important; }
 .osai-bar a[aria-current='page'] { color: var(--osai-blue-600) !important; font-weight: 700; }
+/* Narrow screens: the Forum's layout (osaiSiteStrip.module.css @ c47bc92). One row down to 561px; below, the four
+   sites in two columns and the account links stacked on the right, two 44px rows signed in or out, so the band's
+   height is known from the first paint. */
+@media (max-width: 624px) {
+  .osai-bar a { padding-inline: 0; }
+}
+@media (min-width: 561px) and (max-width: 624px) {
+  .osai-bar, .osai-bar div { column-gap: clamp(8px, 12.5vw - 62px, 16px); }
+}
+@media (max-width: 560px) {
+  :root { --osai-bar-h: 89px; }
+  .osai-bar { flex-wrap: nowrap; column-gap: 16px; }
+  .osai-bar div:first-child { display: grid; grid-template-columns: minmax(93px, max-content) max-content; column-gap: 12px; }
+  .osai-bar div:last-child { flex-direction: column; align-items: flex-end; gap: 0; }
+  .osai-bar div:last-child a { justify-content: flex-end; }
+}

@@ -16,6 +16,26 @@ header nav { max-width: 1240px; margin: auto; padding-inline: clamp(1.1rem, 0.6r
 header nav div { display: flex; flex-wrap: wrap; gap: 0 1rem; }
 header a { display: inline-flex; align-items: center; min-height: 44px; padding-inline: .35rem; border-radius: 4px;
     color: #0a1730; text-decoration: none; }
+/* Fixed Public Sans widths, so nothing moves when the web font arrives (as on the Forum and the Rocket.Chat bar). */
+header a { white-space: nowrap; box-sizing: content-box; }
+header nav div:first-child a:nth-child(1) { width: 64px; }
+header nav div:first-child a:nth-child(2) { width: 107px; }
+header nav div:first-child a:nth-child(3) { width: 93px; }
+header a[href*="/sso/account"], header a[href*="/sso/signout"] { width: 56px; }
+header a[href*="/sso/signin"] { width: 46px; }
+/* Narrow screens: the Forum's layout (see theme/osai.css). */
+@media (max-width: 624px) {
+    header a { padding-inline: 0; }
+}
+@media (min-width: 561px) and (max-width: 624px) {
+    header nav, header nav div { column-gap: clamp(8px, 12.5vw - 62px, 16px); }
+}
+@media (max-width: 560px) {
+    header nav { flex-wrap: nowrap; column-gap: 16px; min-height: 88px; }
+    header nav div:first-child { display: grid; grid-template-columns: minmax(93px, max-content) max-content; column-gap: 12px; }
+    header nav div:last-child { flex-direction: column; align-items: flex-end; gap: 0; }
+    header nav div:last-child a { justify-content: flex-end; }
+}
 header a:hover { background: #f4efe3; }
 header a:focus-visible { outline: 2px solid #1f5fff; outline-offset: 1px; }
 header a[aria-current="page"] { color: #1749cc; font-weight: 700; }
