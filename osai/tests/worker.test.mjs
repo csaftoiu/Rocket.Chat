@@ -21,6 +21,23 @@ async function call(path, { headers = {}, env = {} } = {}) {
   return { response, reached: reached.length };
 }
 
+test("an anonymous bare root goes to the public reader without the container", async () => {
+  const { response, reached } = await call("/", { headers: { Cookie: "osai_s=; other=1" } });
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get("Location"), "/public/");
+  assert.equal(reached, 0);
+});
+
+test("sign-in state, queries, upgrades and other paths still reach Rocket.Chat", async () => {
+  for (const cookie of ["osai_s=h1", "__Host-osai_gate=k", "__Host-osai_pending=s", "rc_token=t", "rc_uid=u"]) {
+    assert.equal((await call("/", { headers: { Cookie: cookie } })).reached, 1, cookie);
+  }
+  assert.equal((await call("/?return=x")).reached, 1);
+  assert.equal((await call("/", { headers: { Upgrade: "websocket" } })).reached, 1);
+  assert.equal((await call("/channel/general")).reached, 1);
+  assert.equal((await call("/public/")).reached, 1);
+});
+
 test("bootstrap and guest-only modes keep their own answers", async () => {
   const bootstrap = await call("/", { env: { OSAI_ROCKET_BOOTSTRAP_TOKEN: "t".repeat(32) } });
   assert.deepEqual([bootstrap.response.status, bootstrap.reached], [404, 0]);

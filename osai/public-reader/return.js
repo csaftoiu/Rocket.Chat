@@ -36,5 +36,7 @@ document.addEventListener("click", (event) => {
     addEventListener("focus", update);
     addEventListener("pageshow", update);
     document.addEventListener("visibilitychange", update);
-    setInterval(update, 1000);
+    // Cookie Store change events where the browser has them; otherwise a light local check twice a second.
+    if (window.cookieStore) cookieStore.addEventListener("change", update);
+    else setInterval(update, 500);
 })();

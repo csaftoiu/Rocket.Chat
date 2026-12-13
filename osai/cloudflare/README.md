@@ -31,10 +31,15 @@ token only when the account's `services.osai.id` equals that header. Any other
 token answers as if it were invalid. Logins over the WebSocket carry the header
 only with Meteor's stock `DDP_TRANSPORT=uws`; the default SockJS transport drops
 it. The launcher sets both variables with sign-in on and leaves the check off in
-private bootstrap. `rocket-patch/build.sh` builds the patched server module from
-the pinned source in an official Node image; the image replaces only
-`programs/server/app/app.js` (and its map) in the stock image, so native modules,
-packages and the client bundle stay stock.
+private bootstrap. `rocket-patch/build.sh` builds the whole patched Meteor bundle
+(server and client) from the pinned source in an official Node image, and
+`rocket-patch/image.sh` turns it into the runtime image with Rocket.Chat's own
+Debian recipe on Debian 13 (uws needs its glibc).
+
+An anonymous visitor's bare `/` (no query, no sign-in hint, gate, pending trip
+or Rocket.Chat session cookie) is redirected to `/public/` by the Worker itself,
+so following another site's "Rocket.Chat" link never waits for Rocket.Chat's
+cold start; `/public/` waits only for the reader.
 
 The Wrangler configuration has no public route or preview hostname. The adapter
 uses the exact callback `https://chat.osaid.io/_oauth/osai` and the existing

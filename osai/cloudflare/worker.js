@@ -26,6 +26,22 @@ function guestAllowed(request, pathname) {
     && (guestPaths.has(pathname) || readerChannel.test(pathname));
 }
 
+function bareRoot(request, url) {
+  return url.pathname === "/" && !url.search && ["GET", "HEAD"].includes(request.method)
+    && !request.headers.has("Upgrade");
+}
+
+// A browser with any sign-in state: the shared hint, a provider gate or a pending sign-in trip, or a Rocket.Chat
+// session. Only a browser with none of them is an anonymous visitor.
+const signInCookies = new Set(["osai_s", "__Host-osai_gate", "__Host-osai_pending", "rc_token", "rc_uid"]);
+
+function signInState(request) {
+  return (request.headers.get("Cookie") ?? "").split(";").some(part => {
+    const [name, ...value] = part.trim().split("=");
+    return signInCookies.has(name) && value.join("=") !== "";
+  });
+}
+
 const bootstrapHeader = "X-OSAI-Rocket-Bootstrap";
 const bootstrapPaths = new Set([
   "GET /api/info",
@@ -259,12 +275,16 @@ export default {
     if (url.hostname !== origin) return new Response(null, { status: 404 });
     const token = env.OSAI_ROCKET_BOOTSTRAP_TOKEN;
     if (env.OSAI_ROCKET_GUEST_ONLY === "true") {
-      if (url.pathname === "/" && ["GET", "HEAD"].includes(request.method) && !request.headers.has("Upgrade")) {
-        return Response.redirect(new URL("/public/", url), 302);
-      }
+      if (bareRoot(request, url)) return Response.redirect(new URL("/public/", url), 302);
       if (!guestAllowed(request, url.pathname)) return new Response(null, { status: 404 });
-    } else if (token !== undefined && !await bootstrapAllowed(request, url.pathname, token)) {
-      return new Response(null, { status: 404, headers: { "Cache-Control": "no-store" } });
+    } else if (token !== undefined) {
+      if (!await bootstrapAllowed(request, url.pathname, token)) {
+        return new Response(null, { status: 404, headers: { "Cache-Control": "no-store" } });
+      }
+    } else if (bareRoot(request, url) && !signInState(request)) {
+      // The anonymous visitor's "Rocket.Chat" link: the public reader, as the gate would answer, without waiting
+      // for Rocket.Chat's own cold start.
+      return new Response(null, { status: 302, headers: { "Location": "/public/", "Cache-Control": "no-store" } });
     }
     const forwarded = new Request(request);
     forwarded.headers.delete(bootstrapHeader);
