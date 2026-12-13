@@ -131,7 +131,7 @@ def start(mongo):
         (["docker-entrypoint.sh", "node", "main.js"], rocket),
         ([sys.executable, "-u", str(BASE / "adapter.py")], adapter),
         ([sys.executable, "-u", str(BASE / "reader" / "reader.py")], reader),
-        (["nginx", "-c", str(BASE / "nginx.conf"), "-g", "daemon off;"], public),
+        (["nginx", "-e", "/dev/null", "-c", str(BASE / "nginx.conf"), "-g", "daemon off;"], public),
     ]
     children = []
 
