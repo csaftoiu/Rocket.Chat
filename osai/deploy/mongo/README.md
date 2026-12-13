@@ -62,13 +62,15 @@ container's Linux process a private interface.
 
 ## Backup and recovery
 
-A backup input directory contains mode-0600 `backup.pem` and `dump.yml`.
-The YAML contains only the backup login's `password`. Use a sealed backup
-recipient key whose fingerprint was verified separately. Provision only its
-public key on this host. Under a shell with `pipefail` and `umask 077`, pipe
-`./backup.sh BACKUP_DIR` directly to the approved encryption tool and write to
-a temporary protected file. Publish the ciphertext atomically after both
-commands succeed. Transfer ciphertext only to an approved off-host backup
+A backup input directory contains mode-0600 `backup.pem`, `dump.yml` and
+`recipient.fingerprint`. The YAML contains only the backup login's
+`password`. Import the separately verified backup recipient's public key
+into the input directory's mode-0700 `keyring/` and save its fingerprint in
+`recipient.fingerprint`. Keep the private key off the database host. Run
+`./backup.sh BACKUP_DIR PROTECTED_OUTPUT_DIR/backup.gpg`. The script streams
+the dump into GPG and publishes only a completed encrypted file under a
+mode-0700 directory. It does not write backup data to the terminal.
+Transfer ciphertext only to an approved off-host backup
 destination independent of active R2 attachments. Check its checksum after
 transfer. Proposed retention is seven daily and four weekly backups, with
 alerts on failed, missing or oversized transfers.
