@@ -23,7 +23,9 @@
   // other tabs, and this tab later, never take another trip's page.
   let landing = (() => {
     try {
-      return new URL(performance.getEntriesByType('navigation')[0].name).searchParams.has('loginCode');
+      const opened = new URL(performance.getEntriesByType('navigation')[0].name);
+      return opened.origin === location.origin && opened.pathname === '/home'
+        && Boolean(opened.searchParams.get('loginCode'));
     } catch {
       return false;
     }
