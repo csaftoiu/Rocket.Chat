@@ -48,6 +48,8 @@ def main():
         "Accounts_OAuth_Custom_Osai_url": origin,
         "Accounts_OAuth_Custom_Osai_id": adapter["OSAI_ROCKET_CLIENT_ID"],
         "Accounts_OAuth_Custom_Osai_secret": adapter["OSAI_ROCKET_CLIENT_SECRET"],
+        "Accounts_OAuth_Custom_Osai_merge_users": "false",
+        "OVERWRITE_SETTING_Accounts_OAuth_Custom-Osai-merge_users": "false",
         "OVERWRITE_SETTING_Site_Url": origin,
         "OVERWRITE_SETTING_Accounts_OAuth_Custom-Osai-url": origin,
         "OVERWRITE_SETTING_FileUpload_Storage_Type": "AmazonS3",

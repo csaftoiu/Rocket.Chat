@@ -80,12 +80,30 @@ WebSocket DDP connect, stock file upload and authenticated retrieval, signed-out
 public attachment access, and persistence after replacing the app container.
 
 Before considering release, verify Mongo connectivity and private R2 with hosted
-fixtures, test WebSocket subscriptions with reconnects, and rehearse a migration
-of synthetic Rocket data and the adapter mappings. The existing live adapter
-stores mappings in SQLite, so workspace database migration alone would omit
-them. The candidate contains no import or production rollout step.
+fixtures, and test WebSocket subscriptions with reconnects.
 
 The isolated Community fixture can exercise uploads and retrieval, but stock
 Rocket rejects posting as `restricted-workspace` when its air-gap guard applies.
 A seeded synthetic message can test public attachment reads separately. Prove
 ordinary message posting on an authorized fixture before announcing readiness.
+
+## Launch a fresh workspace
+
+1. Provision empty Rocket and adapter databases with separate scoped users.
+   Set up the reserved bootstrap administrator and least-privilege profile
+   sync identity before opening login. Use a fresh private attachment bucket.
+2. Configure a dedicated Mattermost OAuth client with the exact canonical
+   Rocket callback. The first successful login creates an ordinary local
+   Rocket account and binds the active Mattermost subject to its new Rocket
+   ID. The canonical launcher disables username-based merging at bootstrap and
+   on subsequent starts. The legacy launcher and shared OAuth settings retain
+   their existing behavior.
+3. Before opening public routes, verify first and repeated login with a
+   synthetic active identity, rejection of an inactive identity, the posting
+   gate above and a protected file roundtrip. Check that the ordinary login
+   receives no administrative role.
+
+Keep the incumbent workspace and data in place. Start the new workspace
+without copying accounts, mappings, rooms, posts, or attachments. Before
+users write to the new workspace, rollback is a routing change back to the
+incumbent. After they write, the two workspaces have independent state.
