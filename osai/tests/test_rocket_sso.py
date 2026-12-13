@@ -152,8 +152,20 @@ class AdapterTest(unittest.TestCase):
         status, headers, body = fetch(f"{self.base}/auth/osai/login?" + urlencode({"return": page}))
         body = body.decode()
         self.assertEqual((status, headers["Set-Cookie"].split("=")[0], headers["Cache-Control"]), (200, "osai_trip", "no-store"))
-        self.assertIn('sessionStorage.setItem("osai.return",JSON.stringify({to:"' + page + '",at:Date.now()}))', body)
-        self.assertIn('location.replace("/oauth/osai")', body)
+        self.assertIn('<script>try{var k="osai.return";sessionStorage.removeItem(k);var to="' + page + '";'
+                      r'if(2048>=to.length&&!/[\s\\\u0000-\u001f\u007f]/.test(to))'
+                      'sessionStorage.setItem(k,JSON.stringify({to:to,at:Date.now()}))}catch(e){}'
+                      'location.replace("/oauth/osai")</script>', body)
+        # A sign-in, API or reader page, or one carrying a credential, is never stored: only the earlier one is dropped.
+        for sensitive in ("/api/v1/me", "/public/general", "/AUTH/osai/signout", "/./auth/x", "/%2e/api",
+                          "/home?loginCode=a", "/channel/a?x=1&RC_Token=t", "/channel/a?rc%5Fuid=u"):
+            body = fetch(f"{self.base}/auth/osai/login?" + urlencode({"return": ORIGIN + sensitive}))[2].decode()
+            self.assertIn('try{var k="osai.return";sessionStorage.removeItem(k);}catch(e){}location.replace', body)
+            self.assertNotIn("setItem", body)
+        # The same patterns as session.js, which refuses them again at the landing.
+        script = (Path(__file__).parents[1] / "sso" / "session.js").read_text()
+        for pattern in (oauth_adapter.REFUSED_PATH, oauth_adapter.REFUSED_PARAMETER):
+            self.assertIn(f"/{pattern.pattern}/i;", script)
         # A refused page load: a fragment only the browser holds joins the remembered page.
         body = fetch(f"{self.base}/auth/osai/login?" + urlencode({"return": page + "<", "fragment": "browser"}))[2].decode()
         self.assertIn('+location.hash', body)

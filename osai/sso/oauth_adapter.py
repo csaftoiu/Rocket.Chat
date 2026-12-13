@@ -22,19 +22,25 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError
-from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
+from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 RESERVED_USERS = {"rcadmin", "rocket.cat", "osai-sync"}
 # The page a sign-in trip returns to stays in the tab that made the trip (sessionStorage), never in a cookie that
 # other tabs share: session.js takes it once at Rocket.Chat's OAuth landing, at most this long after the trip began.
 RETURN_KEY = "osai.return"
+# Pages never remembered (session.js refuses them too, with the same patterns): sign-in, API and transport paths,
+# the public reader, and any page carrying a login or session credential. Dot segments are refused outright.
+REFUSED_PATH = re.compile(
+    r"^\/(?:auth|oauth|_oauth|api|sockjs|websocket|__meteor__|file-upload|avatar|public)(?:[/?#]|$)", re.I)
+REFUSED_PARAMETER = re.compile(r"^(?:loginCode|loginClient|resumeToken|rc_token|rc_uid)$", re.I)
 TRIP_COOKIE = "osai_trip"
 PENDING_COOKIE = "__Host-osai_pending"
 GATE_COOKIE = "__Host-osai_gate"
@@ -356,13 +362,20 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 counted = (f"{TRIP_COOKIE}={'2' if trips == '1' else '1'}; Max-Age=60{self.COOKIE_FLAGS}",)
                 # Every trip passes this page (nothing painted). A refused page load may carry a fragment only the
-                # browser holds, which Rocket.Chat's own login drops: it joins the remembered page here.
+                # browser holds, which Rocket.Chat's own login drops: it joins the remembered page here. A new trip
+                # first drops any earlier page (so a failed write leaves none), then stores only a safe one.
                 remember = ""
                 if not again:
-                    hash_too = query.get("fragment") == "browser" and "#" not in destination
-                    page = json.dumps(destination) + ("+location.hash" if hash_too else "")
-                    remember = (f"try{{sessionStorage.setItem({json.dumps(RETURN_KEY)},JSON.stringify("
-                                f"{{to:{page},at:Date.now()}}))}}catch(e){{}}")
+                    url = urlsplit(destination)
+                    safe = not (REFUSED_PATH.match(url.path) or re.search(r"/(?:\.|%2e)", url.path, re.I)
+                                or any(REFUSED_PARAMETER.match(k) for k, _ in parse_qsl(url.query, True)))
+                    store = ""
+                    if safe:
+                        hash_too = query.get("fragment") == "browser" and "#" not in destination
+                        page = json.dumps(destination) + ("+location.hash" if hash_too else "")
+                        store = (rf"var to={page};if(2048>=to.length&&!/[\s\\\u0000-\u001f\u007f]/.test(to))"
+                                 f"sessionStorage.setItem(k,JSON.stringify({{to:to,at:Date.now()}}))")
+                    remember = f"try{{var k={json.dumps(RETURN_KEY)};sessionStorage.removeItem(k);{store}}}catch(e){{}}"
                 carry = (remember + 'location.replace("/oauth/osai")').replace("<", "\\u003c")
                 self.reply(200, cookies=counted, html=(
                     '<!doctype html><meta charset="utf-8"><meta name="color-scheme" content="light dark">'

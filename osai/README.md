@@ -100,7 +100,8 @@ With `RocketOrigin` still empty:
 - `https://<rocket-origin>/` and `/public/` load signed out; `/api/info` answers.
 - `/auth/osai/login?return=https://<rocket-origin>/home` answers 200 (no-store) with a page that paints nothing,
   remembers the return page in this tab only (`sessionStorage` `osai.return`, with `&fragment=browser` plus the
-  browser's `#fragment`) and continues to `/oauth/osai` (Rocket.Chat's own OAuth start). With `?continue=1` (Mattermost's
+  browser's `#fragment`; any earlier one is dropped first, and sign-in, API, reader or credential-carrying pages are
+  never stored) and continues to `/oauth/osai` (Rocket.Chat's own OAuth start). With `?continue=1` (Mattermost's
   sign-in continuation) it continues without touching the remembered page.
 - `/auth/osai/signin?return=https://<rocket-origin>/home` answers 302 to `<auth-origin>/sso/signin` (with
   `&fragment=browser` it comes back through the login page above).
