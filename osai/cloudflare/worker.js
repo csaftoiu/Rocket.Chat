@@ -11,6 +11,24 @@ const required = [
   "OSAI_READER_UPLOAD_ACCESS_KEY", "OSAI_READER_UPLOAD_SECRET_KEY",
 ];
 
+const bootstrapHeader = "X-OSAI-Rocket-Bootstrap";
+const bootstrapPaths = new Set([
+  "GET /api/info",
+  "POST /api/v1/login", "POST /api/v1/logout",
+  "GET /api/v1/users.info", "POST /api/v1/users.create", "POST /api/v1/users.update",
+  "GET /api/v1/permissions.listAll", "POST /api/v1/permissions.update",
+]);
+
+async function bootstrapAllowed(request, pathname, token) {
+  const submitted = request.headers.get(bootstrapHeader);
+  if (!submitted || token.length < 32 || !bootstrapPaths.has(request.method + " " + pathname)) return false;
+  const encoder = new TextEncoder();
+  const [expected, received] = await Promise.all(
+    [token, submitted].map(value => crypto.subtle.digest("SHA-256", encoder.encode(value)))
+  );
+  return crypto.subtle.timingSafeEqual(expected, received);
+}
+
 export class Rocket extends DurableObject {
   async ready() {
     const container = this.ctx.container;
@@ -20,6 +38,14 @@ export class Rocket extends DurableObject {
         const value = this.env[key];
         if (typeof value !== "string" || !value) throw new Error("Missing Rocket service binding");
         env[key] = value;
+      }
+      if (this.env.OSAI_ROCKET_BOOTSTRAP_TOKEN !== undefined) {
+        for (const key of ["ADMIN_USERNAME", "ADMIN_NAME", "ADMIN_PASS"]) {
+          const value = this.env[key];
+          if (typeof value !== "string" || !value) throw new Error("Missing Rocket bootstrap binding");
+          env[key] = value;
+        }
+        env.OSAI_ROCKET_PRIVATE_BOOTSTRAP = "true";
       }
       container.start({ image: container.images.base, instance: "standard-1", env, enableInternet: true });
     }
@@ -57,10 +83,15 @@ export class Rocket extends DurableObject {
 }
 
 export default {
-  fetch(request, env) {
+  async fetch(request, env) {
     const url = new URL(request.url);
     if (url.hostname !== origin) return new Response(null, { status: 404 });
+    const token = env.OSAI_ROCKET_BOOTSTRAP_TOKEN;
+    if (token !== undefined && !await bootstrapAllowed(request, url.pathname, token)) {
+      return new Response(null, { status: 404, headers: { "Cache-Control": "no-store" } });
+    }
     const forwarded = new Request(request);
+    forwarded.headers.delete(bootstrapHeader);
     forwarded.headers.set("X-Forwarded-Host", origin);
     forwarded.headers.delete("X-Forwarded-For");
     const client = request.headers.get("CF-Connecting-IP");

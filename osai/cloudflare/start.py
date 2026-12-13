@@ -64,6 +64,8 @@ def main():
         "AWS_REQUEST_CHECKSUM_CALCULATION": "WHEN_REQUIRED",
         "AWS_RESPONSE_CHECKSUM_VALIDATION": "WHEN_REQUIRED",
     }
+    if os.environ.get("OSAI_ROCKET_PRIVATE_BOOTSTRAP") == "true":
+        rocket["RC_DISABLE_STATISTICS_REPORTING"] = "true"
     for name in ("ADMIN_USERNAME", "ADMIN_NAME", "ADMIN_PASS", "NODE_EXTRA_CA_CERTS"):
         if name in os.environ:
             rocket[name] = os.environ[name]

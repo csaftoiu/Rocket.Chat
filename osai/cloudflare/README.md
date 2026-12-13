@@ -26,7 +26,7 @@ advertised member and change-stream delivery from the actual Container.
 | `OSAI_ADAPTER_MONGO_URL` | Write access to the adapter's own database only |
 | `OSAI_ROCKET_CLIENT_ID`, `OSAI_ROCKET_CLIENT_SECRET` | Local Rocket-to-adapter OAuth pair |
 | `OSAI_SSO_CLIENT_ID`, `OSAI_SSO_CLIENT_SECRET` | Mattermost client registered for Rocket's callback |
-| `OSAI_ROCKET_SYNC_USER`, `OSAI_ROCKET_SYNC_PASSWORD` | Existing scoped Rocket profile synchronization role |
+| `OSAI_ROCKET_SYNC_USER`, `OSAI_ROCKET_SYNC_PASSWORD` | Scoped Rocket profile-sync account, created during private bootstrap |
 | `OSAI_UPLOAD_BUCKET`, `OSAI_UPLOAD_ENDPOINT`, `OSAI_UPLOAD_REGION` | Private S3-compatible bucket. Set region to `auto` for R2 |
 | `OSAI_UPLOAD_ACCESS_KEY`, `OSAI_UPLOAD_SECRET_KEY` | Rocket object read/write credentials |
 | `OSAI_READER_UPLOAD_ACCESS_KEY`, `OSAI_READER_UPLOAD_SECRET_KEY` | Separate read-only object credentials |
@@ -45,8 +45,8 @@ standard usage reports, as the incumbent does. Keep
 `RC_DISABLE_STATISTICS_REPORTING=true` (case-insensitive) disables that
 reporter. The legacy `OVERWRITE_SETTING_Statistics_reporting=false` and
 `OVERWRITE_SETTING_Register_Server=false` settings do not control it. The
-Cloudflare launcher already leaves the process flag unset, so the approved
-behavior requires no runtime change.
+launcher leaves the flag unset after private bootstrap. During private bootstrap
+it suppresses reporting.
 
 The workspace sends its public URL, installation identifier and stock usage
 statistics, including aggregate user, room and message counts, to Rocket.Chat
@@ -89,19 +89,40 @@ ordinary message posting on an authorized fixture before announcing readiness.
 
 ## Launch a fresh workspace
 
-1. Provision empty Rocket and adapter databases with separate scoped users.
-   Set up the reserved bootstrap administrator and least-privilege profile
-   sync identity before opening login. Use a fresh private attachment bucket.
-2. Configure a dedicated Mattermost OAuth client with the exact canonical
-   Rocket callback. The first successful login creates an ordinary local
-   Rocket account and binds the active Mattermost subject to its new Rocket
-   ID. The canonical launcher disables username-based merging at bootstrap and
-   on subsequent starts. The legacy launcher and shared OAuth settings retain
-   their existing behavior.
-3. Before opening public routes, verify first and repeated login with a
-   synthetic active identity, rejection of an inactive identity, the posting
-   gate above and a protected file roundtrip. Check that the ordinary login
-   receives no administrative role.
+1. Provision empty Rocket and adapter databases with separate scoped users, a
+   fresh private attachment bucket, and a Mattermost client for the exact
+   canonical Rocket callback.
+2. Before attaching the canonical route, set Worker secrets
+   `OSAI_ROCKET_BOOTSTRAP_TOKEN` (at least 32 randomly generated characters),
+   `ADMIN_USERNAME`, `ADMIN_NAME`, and `ADMIN_PASS`. Use a separate username
+   and password for the sync account. Temporarily attach the canonical route
+   for the operator. With the bootstrap token configured, the Worker returns
+   404 for every request except the authenticated provisioning API calls.
+   OAuth is inaccessible and stock reporting is suppressed in the container.
+3. Run this from the release checkout with a mode-0600 file containing the
+   bootstrap token, admin username/password, and sync username/password as
+   plain `KEY=value` entries. The command creates or checks the existing sync
+   account and grants the built-in `bot` role the two permissions to edit
+   other users' profile and active status. These grants apply to that role.
+   Keep the reserved administrator separate and verify the service account
+   can update an ordinary user before enabling OAuth.
+
+   ```sh
+   python3 -I osai/deploy/provision.py --profile-sync-only https://chat.osaid.io < "$rocket_bootstrap_env"
+   ```
+
+4. Detach the route and wait for the private instance to stop. Verify shutdown
+   before removing the bootstrap token and the three admin secrets. This
+   scheduling policy can retain an already-running container across Worker
+   updates. Start a fresh public-mode container before admitting users so the
+   private bootstrap environment is gone.
+5. The first successful login binds the active Mattermost subject to a newly
+   created ordinary Rocket account. The canonical launcher disables username
+   merging at bootstrap and on subsequent starts. Before admitting users,
+   verify first and repeated login with a synthetic active identity, rejection
+   of an inactive identity, the ordinary posting gate above, an authenticated
+   private file roundtrip, and browser WebSocket reconnect. Check that the
+   ordinary login receives no administrative role.
 
 Keep the incumbent workspace and data in place. Start the new workspace
 without copying accounts, mappings, rooms, posts, or attachments. Before
