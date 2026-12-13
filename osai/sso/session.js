@@ -30,8 +30,6 @@
       return false;
     }
   })();
-  // What happened to it, as booleans only (window.osaiRocketSession.trip), for checks.
-  const trip = { landed: landing, taken: false, found: false, accepted: false, routed: false };
   const refusedPath = /^\/(?:auth|oauth|_oauth|api|sockjs|websocket|__meteor__|file-upload|avatar|public)(?:[/?#]|$)/i;
   const refusedParameter = /^(?:loginCode|loginClient|resumeToken|rc_token|rc_uid)$/i;
   const returnPath = (raw) => {
@@ -97,9 +95,7 @@
             }
             const fresh = typeof back?.to === 'string' && Date.now() - back.at <= 300000 && Date.now() >= back.at;
             const path = fresh ? returnPath(back.to) : undefined;
-            Object.assign(trip, { taken: true, found: Boolean(back), accepted: path !== undefined });
             if (path !== undefined && path !== location.pathname + location.search + location.hash) {
-              trip.routed = true;
               // Rocket.Chat's own navigate(): its router follows this event, so no second application load.
               const state = { path };
               history.replaceState(state, '', path);
@@ -212,7 +208,7 @@
   // A sign-out or sign-in elsewhere while this tab is in front, or Rocket.Chat's own sign-out: local reads only.
   setInterval(() => (userId() && hint() !== confirmed && !held ? guard() : render()), 500);
 
-  window.osaiRocketSession = { check: guard, trip };
+  window.osaiRocketSession = { check: guard };
   addEventListener('focus', guard);
   addEventListener('pageshow', guard);
   document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && guard());
