@@ -171,6 +171,9 @@ class AdapterTest(unittest.TestCase):
         status, headers = self.gate(navigate=True)
         self.assertEqual((status, headers["X-OSAI-Location"]), (401, "/auth/osai/signin?" + back))  # no shared hint
         self.assertEqual(self.gate("osai_s=h0", navigate=True)[1]["X-OSAI-Location"], "/auth/osai/login?" + back)
+        self.assertEqual(self.gate(navigate=True, uri="/")[1]["X-OSAI-Location"], "/public/")  # signed-out visitor
+        self.assertEqual(self.gate("osai_s=h0", navigate=True, uri="/")[1]["X-OSAI-Location"],
+                         "/auth/osai/login?" + urlencode({"return": ORIGIN + "/", "fragment": "browser"}))
         status, headers, _ = fetch(f"{self.base}/auth/osai/signin?{back}")
         login = parse_qs(urlsplit(headers["Location"]).query)["return"][0]
         self.assertEqual(urlsplit(login).query, back)

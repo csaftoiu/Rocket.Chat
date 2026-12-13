@@ -139,7 +139,9 @@ Rocket.Chat request except the OAuth start and callback, `/api/info`, `/public` 
 at the end of the provider's own prompt=none login (the grant Mattermost records for that login) and is held in
 memory in an HttpOnly `__Host-osai_gate` cookie for at most 24 hours. A refused page load starts a silent sign-in
 when the browser has the shared sign-in hint (`osai_s`), whose `login_required` answer goes to the shared sign-in
-page; without the hint it goes to the shared sign-in page directly, which continues at once for a signed-in browser.
+page; without the hint it goes to the shared sign-in page directly, which continues at once for a signed-in browser,
+except the bare origin `/`, which shows a signed-out visitor the public reader (`/public/`; its Sign in restores the
+hint for a browser still signed in to Mattermost, and the Rocket.Chat link then signs in silently).
 This keeps sign-ins within Rocket.Chat's stock per-address OAuth limit (10 requests a minute over `/oauth` and
 `/_oauth`; a sign-in uses two). A gate refuses requests once the browser's hint differs from the one its sign-in
 landed with (the provider clears it on sign-out). Rocket.Chat sessions from before the gate are refused. The adapter follows the provider's profile feed, without writing anything to Rocket.Chat: an ended

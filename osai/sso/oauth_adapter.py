@@ -296,8 +296,12 @@ class Handler(BaseHTTPRequestHandler):
             target = server.origin + self.headers.get("X-OSAI-URI", "/")
             # Without the shared hint a silent trip is unlikely to succeed and costs Rocket.Chat's per-address OAuth
             # budget: go to the shared sign-in, which continues at once for a signed-in browser (and sets the hint).
-            route = "/auth/osai/login?" if jar.get(HINT_COOKIE) else "/auth/osai/signin?"
-            location = (("X-OSAI-Location", route + urlencode({"return": target, "fragment": "browser"})),)
+            # The bare origin (every site's "Rocket.Chat" link) shows a signed-out visitor the public reader, as before.
+            if not jar.get(HINT_COOKIE) and self.headers.get("X-OSAI-URI") == "/":
+                location = (("X-OSAI-Location", "/public/"),)
+            else:
+                route = "/auth/osai/login?" if jar.get(HINT_COOKIE) else "/auth/osai/signin?"
+                location = (("X-OSAI-Location", route + urlencode({"return": target, "fragment": "browser"})),)
         self.reply(401, headers=location)
 
     def do_GET(self):
