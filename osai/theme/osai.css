@@ -99,6 +99,10 @@ body::before { content: ''; position: fixed; inset: 0 0 auto 0; height: var(--os
 .osai-bar div:first-child a:nth-child(1) { width: 64px; }
 .osai-bar div:first-child a:nth-child(2) { width: 107px; }
 .osai-bar div:first-child a:nth-child(3) { width: 93px; }
+/* The account slot likewise (Public Sans 600 at 14px: 55, 55 and 45 px, with the same margin as above). */
+.osai-bar div:last-child a:not([data-osai]) { width: 66px; }
+.osai-bar a[data-osai='signout'] { width: 66px; }
+.osai-bar a[data-osai='signin'] { width: 54px; }
 .osai-bar a:hover { background: #f4efe3; }
 .osai-bar a:focus-visible { outline: 2px solid var(--osai-blue); outline-offset: 1px; box-shadow: none !important; }
 .osai-bar a[aria-current='page'] { color: var(--osai-blue-600) !important; font-weight: 700; }
