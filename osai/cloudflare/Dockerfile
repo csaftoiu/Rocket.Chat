@@ -10,7 +10,10 @@ RUN wget -q -O /usr/local/bin/cloudflared https://github.com/cloudflare/cloudfla
 COPY deploy/env/common.env deploy/env/sso.env deploy/env/osaid.env /opt/osai/settings/
 COPY public-reader/reader.py public-reader/reader.css public-reader/return.js /opt/osai/reader/
 COPY sso/oauth_adapter.py /opt/osai/adapter.py
-COPY theme/assets/ /opt/osai/theme/
+COPY wsproxy/package.json wsproxy/package-lock.json wsproxy/proxy.cjs /opt/osai/wsproxy/
+RUN cd /opt/osai/wsproxy && npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+COPY sso/custom-script-logged-in.js sso/custom-script-logged-out.js sso/custom-script-on-logout.js /opt/osai/scripts/
+COPY theme/assets/ theme/osai.css sso/session.js /opt/osai/theme/
 COPY cloudflare/start.py cloudflare/nginx.conf /opt/osai/
 USER rocketchat
 EXPOSE 8080

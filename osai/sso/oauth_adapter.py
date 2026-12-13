@@ -1,4 +1,20 @@
-"""One-time identity exchange for Rocket.Chat's native Custom OAuth client."""
+"""Rocket.Chat's side of the shared OSAI sign-in: a standard OAuth provider shim and the native app's access gate.
+
+Rocket.Chat's stock Custom OAuth client (service "osai") talks to this adapter as its provider; the adapter forwards
+the browser to Mattermost's /oauth/authorize with prompt=none and Rocket.Chat's own PKCE challenge, redeems the
+code server-side, revokes the Mattermost token at once and hands Rocket.Chat only the immutable Mattermost id, the
+username and the display name.
+
+Gate: nginx asks /auth/osai/gate (auth_request) before every native request and WebSocket upgrade. A browser passes
+only with a gate cookie bound to the Mattermost session grant of its own last sign-in trip (so to one immutable
+Mattermost user); Rocket.Chat session tokens the browser held before that trip are refused under it (only digests are
+kept; no token is sent anywhere). Mattermost's profile feed ends gates: an ended grant ends that browser's gate, a
+deactivated user all of theirs, and the connection proxy (wsproxy/proxy.cjs) then closes exactly those gates'
+open connections. The adapter holds no database credential and changes nothing in Rocket.Chat.
+
+Not established: which Rocket.Chat session belongs to the gate's Mattermost user. Rocket.Chat Community offers no
+supported way for a proxy to learn that without replaying the session's own token or a privileged account.
+"""
 
 import base64
 import hashlib
@@ -6,23 +22,22 @@ import hmac
 import json
 import os
 import secrets
-import sqlite3
 import sys
 import threading
 import time
-from contextlib import nullcontext
-from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-
-try:
-    from pymongo.errors import PyMongoError as ProfileStorageError
-except ImportError:
-    class ProfileStorageError(Exception):
-        pass
+RESERVED_USERS = {"rcadmin", "rocket.cat", "osai-sync"}
+RETURN_COOKIE = "osai_return"
+TRIP_COOKIE = "osai_trip"
+PENDING_COOKIE = "__Host-osai_pending"
+GATE_COOKIE = "__Host-osai_gate"
+FEED_SECONDS = 15
+# Rocket.Chat login tokens live one day (Accounts_LoginExpiration); a gate never outlives that.
+GATE_SECONDS = 24 * 3600
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -34,319 +49,6 @@ class Rejected(Exception):
     pass
 
 
-class ProfileSync:
-    def __init__(self, adapter):
-        self.adapter = adapter
-        self.lock = threading.Lock()
-        self.user = os.environ["OSAI_ROCKET_SYNC_USER"]
-        self.password = os.environ["OSAI_ROCKET_SYNC_PASSWORD"]
-        self.auth = {}
-        mongo_url = os.environ.get("OSAI_ADAPTER_MONGO_URL")
-        if mongo_url:
-            from pymongo import MongoClient
-            self.mongo = MongoClient(mongo_url, timeoutMS=5000).get_default_database()
-            self.mongo.profiles.create_index("user_id", unique=True)
-            self.db = None
-        else:
-            self.mongo = None
-            self.db = sqlite3.connect(
-                os.path.join(os.environ["OSAI_ADAPTER_STATE_DIR"], "profiles.sqlite3"),
-                check_same_thread=False,
-            )
-            with self.db:
-                self.db.execute(
-                    """CREATE TABLE IF NOT EXISTS profiles (
-                        subject TEXT PRIMARY KEY, user_id TEXT UNIQUE NOT NULL,
-                        username TEXT NOT NULL, name TEXT NOT NULL, active INTEGER NOT NULL
-                    )"""
-                )
-                self.db.execute("CREATE TABLE IF NOT EXISTS feed (cursor INTEGER NOT NULL)")
-                if not self.db.execute("SELECT cursor FROM feed").fetchone():
-                    self.db.execute("INSERT INTO feed VALUES (0)")
-
-    def rocket_call(self, method, data, headers):
-        request = Request(
-            self.adapter.rocket + "/api/v1/" + method,
-            data=json.dumps(data).encode(),
-            headers={"Content-Type": "application/json", **headers},
-        )
-        with self.adapter.opener.open(request, timeout=5) as response:
-            result = json.load(response)
-        if not result.get("success") and result.get("status") != "success":
-            raise ValueError(f"Rocket.Chat rejected {method}")
-        return result
-
-    def update_rocket(self, method, data):
-        if not self.auth:
-            login = self.rocket_call("login", {"user": self.user, "password": self.password}, {})
-            self.auth = {
-                "X-User-Id": login["data"]["userId"],
-                "X-Auth-Token": login["data"]["authToken"],
-            }
-        headers = self.auth
-        if method == "users.update":
-            headers = {
-                **self.auth,
-                "X-2fa-Method": "password",
-                "X-2fa-Code": hashlib.sha256(self.password.encode()).hexdigest(),
-            }
-        try:
-            self.rocket_call(method, data, headers)
-        except HTTPError as error:
-            if error.code == 401:
-                self.auth = {}
-            raise
-
-    def update_known(self, subject, username, name, active):
-        current = self.known(subject)
-        if not current:
-            return
-        user_id, old_username, old_name, was_active = current
-        if bool(was_active) != active:
-            self.update_rocket("users.setActiveStatus", {"userId": user_id, "activeStatus": active})
-        if active and (username, name) != (old_username, old_name):
-            self.update_rocket(
-                "users.update", {"userId": user_id, "data": {"username": username, "name": name}}
-            )
-        values = (username if active else old_username, name if active else old_name, active)
-        if self.mongo is not None:
-            self.mongo.profiles.update_one({"_id": subject}, {"$set": dict(zip(("username", "name", "active"), values))})
-        else:
-            self.db.execute("UPDATE profiles SET username = ?, name = ?, active = ? WHERE subject = ?", (*values, subject))
-
-    def known(self, subject):
-        if self.mongo is not None:
-            profile = self.mongo.profiles.find_one({"_id": subject})
-            return tuple(profile[key] for key in ("user_id", "username", "name", "active")) if profile else None
-        return self.db.execute(
-            "SELECT user_id, username, name, active FROM profiles WHERE subject = ?", (subject,),
-        ).fetchone()
-
-    def set_cursor(self, cursor):
-        if self.mongo is not None:
-            self.mongo.feed.update_one({"_id": "cursor"}, {"$set": {"value": cursor}}, upsert=True)
-        else:
-            self.db.execute("UPDATE feed SET cursor = ?", (cursor,))
-
-    def before_login(self, subject, username, name):
-        with self.lock, (self.db or nullcontext()):
-            self.update_known(subject, username, name, True)
-
-    def bind(self, subject, user_id, username, name):
-        with self.lock, (self.db or nullcontext()):
-            current = self.known(subject)
-            if current and current[0] != user_id:
-                raise Rejected
-            if not current:
-                self.set_cursor(0)
-                if self.mongo is not None:
-                    self.mongo.profiles.insert_one({
-                        "_id": subject, "user_id": user_id, "username": username, "name": name, "active": True,
-                    })
-                else:
-                    self.db.execute("INSERT INTO profiles VALUES (?, ?, ?, ?, 1)", (subject, user_id, username, name))
-
-    def pull(self):
-        with self.lock, (self.db or nullcontext()):
-            if self.mongo is not None:
-                cursor = (self.mongo.feed.find_one({"_id": "cursor"}) or {"value": 0})["value"]
-            else:
-                cursor = self.db.execute("SELECT cursor FROM feed").fetchone()[0]
-            authorization = base64.b64encode(
-                f"{self.adapter.mattermost_id}:{self.adapter.mattermost_secret}".encode()
-            ).decode()
-            request = Request(
-                f"{self.adapter.backend}/plugins/org.osaidefense.sso/api/v1/profiles?since={cursor}",
-                headers={"Authorization": "Basic " + authorization},
-            )
-            with self.adapter.opener.open(request, timeout=5) as response:
-                feed = json.load(response)
-            next_cursor = feed["cursor"]
-            if type(next_cursor) is not int or next_cursor < cursor:
-                raise ValueError("Invalid Mattermost profile cursor")
-            failed = False
-            for profile in feed["users"]:
-                try:
-                    username = profile["username"]
-                    if not username or username.casefold() in RESERVED_USERS:
-                        continue
-                    self.update_known(
-                        profile["mm_user_id"], username, profile["display_name"], profile["active"]
-                    )
-                except (OSError, ValueError, KeyError, ProfileStorageError) as error:
-                    failed = True
-                    print(f"Rocket.Chat profile update failed ({type(error).__name__})", file=sys.stderr)
-            if not failed:
-                self.set_cursor(next_cursor)
-
-    def run(self):
-        while True:
-            time.sleep(60)
-            try:
-                self.pull()
-            except (OSError, ValueError, KeyError, ProfileStorageError) as error:
-                print(f"Mattermost profile sync failed ({type(error).__name__})", file=sys.stderr)
-
-
-RESERVED_USERS = {"rcadmin", "rocket.cat", "osai-sync"}
-
-
-class Adapter(ThreadingHTTPServer):
-    def __init__(self):
-        self.origin = os.environ["OSAI_ROCKET_ORIGIN"].rstrip("/")
-        self.chat = os.environ["OSAI_CHAT_URL"].rstrip("/")
-        self.auth = (os.environ.get("OSAI_AUTH_URL") or self.chat).rstrip("/")
-        self.backend = os.environ["OSAI_CHAT_BACKEND_URL"].rstrip("/")
-        self.client_id = os.environ["OSAI_ROCKET_CLIENT_ID"]
-        self.secret = os.environ["OSAI_ROCKET_CLIENT_SECRET"].encode()
-        self.mattermost_id = os.environ["OSAI_SSO_CLIENT_ID"]
-        self.mattermost_secret = os.environ["OSAI_SSO_CLIENT_SECRET"]
-        self.redirect_uri = self.origin + "/_oauth/osai"
-        self.rocket = os.environ["OSAI_ROCKET_BACKEND_URL"].rstrip("/")
-        self.allowed_origins = {
-            self.origin, self.chat,
-            os.environ["OSAI_FORUM_ORIGIN"].rstrip("/"),
-            os.environ["OSAI_WWW_ORIGIN"].rstrip("/"),
-        }
-        self.lock = threading.Lock()
-        self.tickets = {}
-        self.identities_by_code = {}
-        self.flows = {}
-        self.opener = build_opener(NoRedirect())
-        self.profiles = ProfileSync(self)
-        listen = os.environ.get("OSAI_ROCKET_ADAPTER_HOST", "127.0.0.1")
-        super().__init__((listen, int(os.environ["OSAI_ROCKET_ADAPTER_PORT"])), Handler)
-
-    def call_chat(self, path, *, token=None, data=None, method=None):
-        headers = {"Accept": "application/json"}
-        if token:
-            headers["Authorization"] = "Bearer " + token
-        if data is not None:
-            data = urlencode(data).encode()
-            headers["Content-Type"] = "application/x-www-form-urlencoded"
-        request = Request(self.backend + path, data=data, headers=headers, method=method)
-        with self.opener.open(request, timeout=5) as response:
-            if path == "/api/v4/users/logout":
-                return None
-            body = response.read(65537)
-            if len(body) > 65536:
-                raise ValueError("Mattermost response exceeds limit")
-            return json.loads(body)
-
-    def start_browser(self, target):
-        now = time.monotonic()
-        key = secrets.token_urlsafe(32)
-        with self.lock:
-            self.flows = {
-                key: flow for key, flow in self.flows.items() if flow[0] > now
-            }
-            if len(self.flows) >= 1024:
-                raise Rejected
-            self.flows[key] = (now + 300, target)
-        return key
-
-    def complete_browser(self, key):
-        with self.lock:
-            flow = self.flows.pop(key, None)
-        if not flow or flow[0] <= time.monotonic():
-            raise Rejected
-        return flow[1]
-
-    def native_redirect(self, path, cookie=None):
-        headers = {
-            "Host": urlsplit(self.origin).netloc,
-            "X-Forwarded-Proto": "https",
-        }
-        if cookie:
-            headers["Cookie"] = "oauth=" + cookie
-        try:
-            self.opener.open(Request(self.rocket + path, headers=headers), timeout=15).close()
-        except HTTPError as response:
-            with response:
-                target = response.headers.get("Location")
-                if response.code != 302 or not target:
-                    raise Rejected from None
-                return target, response.headers.get_all("Set-Cookie", [])
-        raise Rejected
-
-    def native_session(self, code):
-        request = Request(
-            self.rocket + "/api/v1/loginCode.redeem",
-            data=json.dumps({"code": code}).encode(),
-            headers={"Content-Type": "application/json"},
-        )
-        with self.opener.open(request, timeout=5) as response:
-            result = json.load(response)
-        user_id, token = result.get("userId"), result.get("loginToken")
-        if not result.get("success") or not user_id or not token:
-            raise Rejected
-        return user_id, token
-
-    def issue_identity(self, params):
-        response = self.call_chat(
-            "/oauth/access_token",
-            data={**params, "client_id": self.mattermost_id, "client_secret": self.mattermost_secret},
-        )
-        token = response["access_token"]
-        if not isinstance(token, str) or not token:
-            raise ValueError("Mattermost returned no access token")
-        try:
-            profile = self.call_chat("/api/v4/users/me", token=token)
-        finally:
-            self.call_chat("/api/v4/users/logout", token=token, method="POST")
-
-        subject, username, nickname = (
-            profile["id"],
-            profile["username"],
-            profile["nickname"],
-        )
-        if (
-            profile["delete_at"] != 0
-            or not isinstance(subject, str)
-            or not subject
-            or not isinstance(username, str)
-            or not username
-            or username.casefold() in RESERVED_USERS
-            or not isinstance(nickname, str)
-        ):
-            raise Rejected
-
-        name = nickname.strip() or username
-        self.profiles.before_login(subject, username, name)
-        now = time.monotonic()
-        ticket = secrets.token_urlsafe(32)
-        with self.lock:
-            self.tickets = {
-                key: ticket for key, ticket in self.tickets.items() if ticket[0] > now
-            }
-            if len(self.tickets) >= 1024:
-                raise ValueError("Too many pending Rocket.Chat identities")
-            self.tickets[ticket] = (
-                now + 60,
-                {"id": subject, "username": username, "name": name},
-            )
-            self.identities_by_code = {
-                key: identity for key, identity in self.identities_by_code.items() if identity[0] > now
-            }
-            self.identities_by_code[params["code"]] = (now + 60, subject, username, name)
-        return ticket
-
-    def bind_native_user(self, mattermost_code, native_user_id):
-        with self.lock:
-            identity = self.identities_by_code.pop(mattermost_code, None)
-        if not identity or identity[0] <= time.monotonic():
-            raise Rejected
-        _, subject, username, name = identity
-        self.profiles.bind(subject, native_user_id, username, name)
-
-    def redeem_identity(self, ticket):
-        with self.lock:
-            pending = self.tickets.pop(ticket, None)
-        if not pending or pending[0] <= time.monotonic():
-            raise Rejected
-        return pending[1]
-
-
 def parameters(query, required, optional=()):
     result = parse_qs(query, keep_blank_values=True, max_num_fields=16)
     if not set(required) <= result.keys() or result.keys() - set(required) - set(optional):
@@ -356,228 +58,343 @@ def parameters(query, required, optional=()):
     return {key: values[0] for key, values in result.items()}
 
 
+def cookies(header):
+    jar = {}
+    for part in (header or "").split(";"):
+        name, _, value = part.strip().partition("=")
+        jar.setdefault(name, value)
+    return jar
+
+
+def digest(token):
+    return hashlib.sha256(token.encode()).hexdigest() if token else None
+
+
+class Gate:
+    """One browser's provider login: the Mattermost session grant behind its last sign-in trip."""
+
+    def __init__(self, grant, mm_user_id, earlier):
+        self.grant, self.mm_user_id, self.expires = grant, mm_user_id, time.monotonic() + GATE_SECONDS
+        self.earlier = earlier  # digests of Rocket.Chat tokens this browser held before the trip
+
+
+class Adapter(ThreadingHTTPServer):
+    def __init__(self):
+        self.origin = os.environ["OSAI_ROCKET_ORIGIN"].rstrip("/")
+        self.chat = os.environ["OSAI_CHAT_URL"].rstrip("/")
+        self.auth = os.environ["OSAI_AUTH_URL"].rstrip("/")
+        self.backend = os.environ["OSAI_CHAT_BACKEND_URL"].rstrip("/")
+        self.client_id = os.environ["OSAI_ROCKET_CLIENT_ID"]
+        self.secret = os.environ["OSAI_ROCKET_CLIENT_SECRET"].encode()
+        self.mattermost_id = os.environ["OSAI_SSO_CLIENT_ID"]
+        self.mattermost_secret = os.environ["OSAI_SSO_CLIENT_SECRET"]
+        self.connections = os.environ.get("OSAI_ROCKET_WSPROXY_CONTROL_URL")
+        # Private bootstrap: the Worker admits only its fixed operator REST calls carrying the bootstrap token.
+        self.bootstrap = os.environ.get("OSAI_ROCKET_PRIVATE_BOOTSTRAP") == "true"
+        self.redirect_uri = self.origin + "/_oauth/osai"
+        self.lock = threading.Lock()
+        self.tickets = {}
+        self.gates = {}
+        self.trips = {}  # OAuth state -> (expiry, digests of the Rocket.Chat tokens presented when the trip began)
+        self.ready = threading.Event()
+        self.opener = build_opener(NoRedirect())
+        super().__init__((os.environ.get("OSAI_ROCKET_ADAPTER_HOST", "127.0.0.1"),
+                          int(os.environ["OSAI_ROCKET_ADAPTER_PORT"])), Handler)
+
+    def fetch_json(self, url, headers, data=None, method=None, missing=()):
+        headers = {"Accept": "application/json", **headers}
+        if isinstance(data, dict):
+            data = urlencode(data).encode()
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        try:
+            with self.opener.open(Request(url, data=data, headers=headers, method=method), timeout=5) as response:
+                body = response.read(65537)
+        except HTTPError as error:
+            error.close()
+            if error.code in missing:
+                return None
+            raise
+        if len(body) > 65536:
+            raise ValueError("Response exceeds limit")
+        return json.loads(body) if body.strip() else {}
+
+    def call_chat(self, path, *, token=None, data=None, method=None, missing=()):
+        if token:
+            headers = {"Authorization": "Bearer " + token}
+        elif data is None:
+            basic = f"{self.mattermost_id}:{self.mattermost_secret}".encode()
+            headers = {"Authorization": "Basic " + base64.b64encode(basic).decode()}
+        else:
+            headers = {}
+        return self.fetch_json(self.backend + path, headers, data, method, missing)
+
+    def issue_identity(self, params):
+        token = self.call_chat("/oauth/access_token", data={
+            **params, "client_id": self.mattermost_id, "client_secret": self.mattermost_secret,
+        })["access_token"]
+        if not isinstance(token, str) or not token:
+            raise ValueError("Mattermost returned no access token")
+        try:
+            profile = self.call_chat("/api/v4/users/me", token=token)
+        finally:
+            # The Mattermost token is a full chat session: never keep it.
+            self.call_chat("/api/v4/users/logout", token=token, method="POST")
+        subject, username, nickname = profile["id"], profile["username"], profile["nickname"]
+        if (profile["delete_at"] != 0 or not isinstance(subject, str) or not subject
+                or not isinstance(username, str) or not username or username.casefold() in RESERVED_USERS
+                or not isinstance(nickname, str)):
+            raise Rejected
+        identity = {"id": subject, "username": username, "name": nickname.strip() or username}
+        ticket = secrets.token_urlsafe(32)
+        now = time.monotonic()
+        with self.lock:
+            self.tickets = {key: value for key, value in self.tickets.items() if value[0] > now}
+            if len(self.tickets) >= 1024:
+                raise ValueError("Too many pending Rocket.Chat identities")
+            self.tickets[ticket] = (now + 60, identity)
+        return ticket
+
+    def redeem_identity(self, ticket):
+        with self.lock:
+            pending = self.tickets.pop(ticket, None)
+        if not pending or pending[0] <= time.monotonic():
+            raise Rejected
+        return pending[1]
+
+    def begin_trip(self, state, earlier):
+        now = time.monotonic()
+        with self.lock:
+            self.trips = {key: value for key, value in self.trips.items() if value[0] > now}
+            if len(self.trips) >= 4096:
+                raise ValueError("Too many pending sign-in trips")
+            self.trips[state] = (now + 600, earlier)
+
+    def open_gate(self, state):
+        """The grant Mattermost recorded for this browser's prompt=none authorization (single use)."""
+        found = self.call_chat("/plugins/org.osaidefense.sso/api/v1/grant?" + urlencode({"state": state}),
+                               missing=(404,))
+        if found is None:
+            return None
+        grant, subject = found["grant"], found["mm_user_id"]
+        if not isinstance(grant, str) or not grant or not isinstance(subject, str) or not subject:
+            raise ValueError("Invalid Mattermost grant")
+        key = secrets.token_urlsafe(32)
+        now = time.monotonic()
+        with self.lock:
+            earlier = self.trips.pop(state, (0, frozenset()))[1]
+            self.gates = {k: gate for k, gate in self.gates.items() if gate.expires > now}
+            if len(self.gates) >= 65536:
+                raise ValueError("Too many Rocket.Chat gates")
+            self.gates[key] = Gate(grant, subject, earlier)
+        return key
+
+    def gate(self, key):
+        with self.lock:
+            gate = self.gates.get(key)
+        return gate if gate and gate.expires > time.monotonic() else None
+
+    def end_gates(self, grants=frozenset(), users=frozenset(), keys=frozenset()):
+        with self.lock:
+            ended = [key for key, gate in self.gates.items()
+                     if key in keys or gate.grant in grants or gate.mm_user_id in users]
+        if ended and self.connections:
+            # Close exactly these logins' open connections (every other browser's stay up) before forgetting them,
+            # so a failed notice is retried with the next feed read.
+            self.fetch_json(self.connections + "/close", {"Content-Type": "application/json"},
+                            json.dumps([digest(key) for key in ended]).encode(), "POST")
+        with self.lock:
+            for key in ended:
+                self.gates.pop(key, None)
+        return len(ended)
+
+    def follow_feed(self):
+        since = int(time.time() * 1000)
+        while True:
+            try:
+                feed = self.call_chat(f"/plugins/org.osaidefense.sso/api/v1/profiles?since={since}")
+                cursor = feed["cursor"]
+                if type(cursor) is not int or cursor < since:
+                    raise ValueError("Invalid Mattermost profile feed")
+                self.end_gates({item["grant"] for item in feed["ended_sessions"]},
+                               {item["mm_user_id"] for item in feed["users"] if item["active"] is not True})
+                since = cursor
+                self.ready.set()
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                print(f"Mattermost profile feed failed ({type(error).__name__})", file=sys.stderr)
+            time.sleep(FEED_SECONDS)
+
+
 class Handler(BaseHTTPRequestHandler):
-    FLOW_COOKIE = "__Host-osai-rocket-flow"
-    COOKIE_FLAGS = "; Path=/; Secure; HttpOnly; SameSite=Lax"
-
-    def cookie(self, name):
-        cookies = SimpleCookie(self.headers.get("Cookie", ""))
-        return cookies[name].coded_value if name in cookies else None
-
-    def redirect(self, target, cookies=()):
-        self.send_response(302)
-        self.send_header("Location", target)
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Referrer-Policy", "no-referrer")
-        for cookie in cookies:
-            self.send_header("Set-Cookie", cookie)
-        self.send_header("Content-Length", "0")
-        self.end_headers()
-
-    def return_target(self, query):
-        target = parameters(query, ("return",))["return"]
-        if any(ord(c) < 33 or ord(c) == 127 for c in target) or "\\" in target:
-            raise Rejected
-        url = urlsplit(target)
-        if f"{url.scheme}://{url.netloc}" not in self.server.allowed_origins:
-            raise Rejected
-        return target
-
-    def browser_page(self, values, script, cookies=()):
-        nonce = secrets.token_urlsafe(18)
-        values_json = json.dumps(values).replace("<", "\\u003c")
-        body = (
-            '<!doctype html><meta charset="utf-8"><title>OSAI Defense</title>'
-            '<p id="status">Completing Rocket.Chat session…</p>'
-            f'<script nonce="{nonce}">const data = {values_json};{script}</script>'
-        ).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header(
-            "Content-Security-Policy",
-            f"default-src 'none'; script-src 'nonce-{nonce}'; connect-src 'self'; frame-ancestors 'none'",
-        )
-        for cookie in cookies:
-            self.send_header("Set-Cookie", cookie)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def start_native(self, target):
-        key = self.server.start_browser(target)
-        location, cookies = self.server.native_redirect("/oauth/osai")
-        parsed = urlsplit(location)
-        if (
-            f"{parsed.scheme}://{parsed.netloc}" != self.server.origin
-            or parsed.path != "/auth/osai/authorize"
-        ):
-            raise Rejected
-        self.redirect(location, [*cookies, f"{self.FLOW_COOKIE}={key}; Max-Age=300{self.COOKIE_FLAGS}"])
-
-    def finish_native(self, target, mattermost_code):
-        redirect, cookies = self.server.native_redirect(self.path, self.cookie("oauth"))
-        parsed = urlsplit(redirect)
-        if f"{parsed.scheme}://{parsed.netloc}" != self.server.origin or parsed.path != "/home":
-            raise Rejected
-        code = parameters(parsed.query, ("loginCode",))["loginCode"]
-        user_id, token = self.server.native_session(code)
-        self.server.bind_native_user(mattermost_code, user_id)
-        self.browser_page(
-            {"userId": user_id, "token": token, "target": target},
-            """
-            const storage = window.localStorage;
-            storage.setItem('Meteor.userId', data.userId);
-            storage.setItem('Meteor.loginToken', data.token);
-            storage.removeItem('Meteor.loginTokenExpires');
-            location.replace(data.target);
-            """,
-            [*cookies, f"{self.FLOW_COOKIE}=; Max-Age=0{self.COOKIE_FLAGS}"],
-        )
-
-    def logout_native(self, target):
-        self.browser_page(
-            {"target": target},
-            """
-            (async () => {
-                for (const storage of [window.localStorage, window.sessionStorage]) {
-                    const userId = storage.getItem('Meteor.userId');
-                    const token = storage.getItem('Meteor.loginToken');
-                    if (userId && token) {
-                        const response = await fetch('/api/v1/logout', {
-                            method: 'POST',
-                            headers: {'X-User-Id': userId, 'X-Auth-Token': token}
-                        });
-                        if (!response.ok && response.status !== 401) throw new Error();
-                    }
-                    for (const key of ['Meteor.userId', 'Meteor.loginToken', 'Meteor.loginTokenExpires']) {
-                        storage.removeItem(key);
-                    }
-                }
-                location.replace(data.target);
-            })().catch(() => {
-                document.querySelector('#status').textContent = 'Rocket.Chat sign-out failed. Reload to retry.';
-            });
-            """,
-        )
+    COOKIE_FLAGS = "; Path=/; Secure; SameSite=Lax"
 
     # Request lines and upstream exception bodies may contain OAuth credentials.
     def log_message(self, *_):
         pass
 
-    def finish_response(self, status, payload=None, location=None):
+    def reply(self, status, payload=None, location=None, cookies=(), headers=(), html=None):
+        body = json.dumps(payload).encode() if payload is not None else (html or "").encode()
         self.send_response(status)
         self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
         if location:
             self.send_header("Location", location)
-        body = b""
-        if payload is not None:
-            body = json.dumps(payload).encode()
-            self.send_header("Content-Type", "application/json")
+        for cookie in cookies:
+            self.send_header("Set-Cookie", cookie)
+        for name, value in headers:
+            self.send_header(name, value)
+        if body:
+            self.send_header("Content-Type", "application/json" if payload is not None else "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        if body:
-            self.wfile.write(body)
+        self.wfile.write(body)
+
+    def return_target(self, value):
+        if not value:
+            return self.server.origin + "/home"
+        if len(value) > 2048 or any(ord(c) < 33 or ord(c) == 127 for c in value) or "\\" in value:
+            raise Rejected
+        url = urlsplit(value)
+        if url.username is not None or url.password is not None or f"{url.scheme}://{url.netloc}" != self.server.origin:
+            raise Rejected
+        return value
+
+    def query_return(self, query):
+        return self.return_target(parameters(query, ("return",))["return"] if query else "")
+
+    def gate(self, jar):
+        """nginx auth_request: 204 lets the request through; 401 refuses it, with X-OSAI-Location for page loads."""
+        server = self.server
+        if server.bootstrap:
+            return self.reply(204)
+        gate = server.gate(jar.get(GATE_COOKIE))
+        if gate is None and jar.get(PENDING_COOKIE):
+            key = server.open_gate(unquote(jar[PENDING_COOKIE]))
+            if key:
+                # The landing of a sign-in trip. Expiring Rocket.Chat's session cookies (local storage is untouched)
+                # lets the page load and redeem the trip's login; the earlier token stays refused under this gate.
+                expired = "=; Max-Age=0; Path=/"
+                return self.reply(204, headers=(
+                    ("X-OSAI-Cookie-1", f"{GATE_COOKIE}={key}; HttpOnly{self.COOKIE_FLAGS}"),
+                    ("X-OSAI-Cookie-2", "rc_uid" + expired), ("X-OSAI-Cookie-3", "rc_token" + expired)))
+        if gate is not None and digest(jar.get("rc_token")) in gate.earlier:
+            gate = None  # a Rocket.Chat session from before this provider login
+        if gate is not None:
+            return self.reply(204)
+        location = ()
+        if self.headers.get("X-OSAI-Navigate") == "navigate" and self.headers.get("X-OSAI-Method") == "GET":
+            target = server.origin + self.headers.get("X-OSAI-URI", "/")
+            location = (("X-OSAI-Location", "/auth/osai/login?" + urlencode({"return": target})),)
+        self.reply(401, headers=location)
 
     def do_GET(self):
         target = urlsplit(self.path)
+        server = self.server
+        jar = cookies(self.headers.get("Cookie"))
         try:
-            if target.path == "/auth/osai/login":
-                self.start_native(self.return_target(target.query))
-                return
-            if target.path == "/auth/osai/signout":
-                destination = self.return_target(target.query)
-                self.redirect(self.server.auth + "/sso/signout?" + urlencode({"return": destination}))
-                return
-            if target.path == "/auth/osai/logout":
-                self.logout_native(self.return_target(target.query))
-                return
-            if target.path == "/oauth/osai":
-                destination = self.return_target(target.query) if target.query else self.server.origin + "/home"
-                self.redirect(self.server.auth + "/sso/signin?" + urlencode({"return": destination}))
-                return
-            if target.path == "/_oauth/osai":
-                params = parameters(target.query, ("code", "state"))
-                self.finish_native(
-                    self.server.complete_browser(self.cookie(self.FLOW_COOKIE)), params["code"]
-                )
-                return
-            if target.path == "/auth/osai/authorize":
-                params = parameters(
-                    target.query,
-                    ("response_type", "client_id", "redirect_uri", "state"),
-                    ("code_challenge", "code_challenge_method", "scope"),
-                )
-                if (
-                    params["response_type"] != "code"
-                    or params["client_id"] != self.server.client_id
-                    or params["redirect_uri"] != self.server.redirect_uri
-                    or params.get("code_challenge_method") != "S256"
-                    or not params.get("code_challenge")
-                ):
+            if target.path == "/auth/osai/gate" and not target.query:
+                self.gate(jar)
+            elif target.path == "/auth/osai/signin":
+                # The one shared sign-in page, which comes back through /auth/osai/login to the exact page.
+                destination = self.query_return(target.query)
+                login = f"{server.origin}/auth/osai/login?" + urlencode({"return": destination})
+                self.reply(302, location=f"{server.auth}/sso/signin?" + urlencode({"return": login}),
+                           cookies=(f"{TRIP_COOKIE}=; Max-Age=0{self.COOKIE_FLAGS}",))
+            elif target.path == "/auth/osai/signout":
+                # This browser's gate ends now; the shared sign-out then ends the provider session everywhere.
+                destination = self.query_return(target.query)
+                try:
+                    server.end_gates(keys={jar.get(GATE_COOKIE)})
+                except OSError:
+                    print("Rocket.Chat connection close failed", file=sys.stderr)  # the feed ends it shortly
+                self.reply(302, location=f"{server.auth}/sso/signout?" + urlencode({"return": destination}),
+                           cookies=(f"{GATE_COOKIE}=; Max-Age=0; HttpOnly{self.COOKIE_FLAGS}",))
+            elif target.path == "/auth/osai/required":
+                # Mattermost answered prompt=none with login_required: show the shared sign-in, then come back.
+                destination = self.return_target(unquote(jar.get(RETURN_COOKIE, "")))
+                login = f"{server.origin}/auth/osai/login?" + urlencode({"return": destination})
+                self.reply(302, location=f"{server.auth}/sso/signin?" + urlencode({"return": login}),
+                           cookies=(f"{TRIP_COOKIE}=; Max-Age=0{self.COOKIE_FLAGS}",))
+            elif target.path == "/auth/osai/login":
+                # Remember the page for the logged-in script, then run Rocket.Chat's own OAuth login. At most two
+                # automatic trips a minute: a third means sign-in cannot complete, and it never loops.
+                destination = self.query_return(target.query)
+                trips = jar.get(TRIP_COOKIE)
+                if trips == "2":
+                    retry = "/auth/osai/signin?" + urlencode({"return": destination})
+                    self.reply(403, html=(
+                        '<!doctype html><meta charset="utf-8"><title>Sign-in incomplete</title>'
+                        "<p>Rocket.Chat could not complete your OSAI Defense sign-in. "
+                        f'<a href="{retry.replace("&", "&amp;")}">Sign in again</a></p>'))
+                    return
+                self.reply(302, location="/oauth/osai", cookies=(
+                    f"{RETURN_COOKIE}={quote(destination, safe='')}; Max-Age=300{self.COOKIE_FLAGS}",
+                    f"{TRIP_COOKIE}={'2' if trips == '1' else '1'}; Max-Age=60{self.COOKIE_FLAGS}"))
+            elif target.path == "/auth/osai/authorize":
+                params = parameters(target.query, ("response_type", "client_id", "redirect_uri", "state"),
+                                    ("code_challenge", "code_challenge_method", "scope", "prompt"))
+                if (params["response_type"] != "code" or params["client_id"] != server.client_id
+                        or params["redirect_uri"] != server.redirect_uri
+                        or params.get("code_challenge_method") != "S256" or not params.get("code_challenge")):
                     raise Rejected
                 params.pop("scope", None)
-                params["client_id"] = self.server.mattermost_id
-                self.finish_response(
-                    302, location=self.server.chat + "/oauth/authorize?" + urlencode(params)
-                )
-                return
-            if target.path == "/auth/osai/identity" and not target.query:
+                # Never show a page here: no active shared session comes back as error=login_required.
+                params["prompt"] = "none"
+                params["client_id"] = server.mattermost_id
+                server.begin_trip(params["state"], frozenset(filter(None, (digest(jar.get("rc_token")),))))
+                self.reply(302, location=f"{server.chat}/oauth/authorize?" + urlencode(params), cookies=(
+                    f"{PENDING_COOKIE}={quote(params['state'], safe='')}; Max-Age=600; HttpOnly{self.COOKIE_FLAGS}",))
+            elif target.path == "/auth/osai/identity" and not target.query:
                 auth = self.headers.get("Authorization", "")
                 if not auth.startswith("Bearer "):
                     raise Rejected
-                self.finish_response(200, self.server.redeem_identity(auth[7:]))
-                return
-            self.finish_response(404)
+                self.reply(200, server.redeem_identity(auth[7:]))
+            elif target.path == "/auth/osai/ready" and not target.query:
+                # Native routes open only once gates can be ended: the first profile feed read since start.
+                self.reply(200 if server.ready.is_set() else 503)
+            else:
+                self.reply(404)
         except (ValueError, Rejected):
-            self.finish_response(401, {"error": "invalid_request"})
-        except (OSError, ProfileStorageError) as error:
-            print(f"Rocket.Chat browser handshake failed ({type(error).__name__})", file=sys.stderr)
-            self.finish_response(502, {"error": "temporarily_unavailable"})
+            self.reply(401, {"error": "invalid_request"})
+        except (OSError, KeyError, TypeError) as error:
+            print(f"Rocket.Chat gate check failed ({type(error).__name__})", file=sys.stderr)
+            self.reply(503)
 
     def do_POST(self):
         if self.path != "/auth/osai/token":
-            self.finish_response(404)
+            self.reply(404)
             return
+        server = self.server
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if (
-                not 0 < length <= 8192
-                or self.headers.get_content_type() != "application/x-www-form-urlencoded"
-                or self.headers.get("Transfer-Encoding")
-            ):
+            if (not 0 < length <= 8192 or self.headers.get_content_type() != "application/x-www-form-urlencoded"
+                    or self.headers.get("Transfer-Encoding")):
                 raise Rejected
-            params = parameters(
-                self.rfile.read(length).decode(),
-                ("grant_type", "code", "client_id", "client_secret", "redirect_uri", "code_verifier"),
-            )
-            if (
-                params["grant_type"] != "authorization_code"
-                or params["client_id"] != self.server.client_id
-                or not hmac.compare_digest(params["client_secret"].encode(), self.server.secret)
-                or params["redirect_uri"] != self.server.redirect_uri
-            ):
+            params = parameters(self.rfile.read(length).decode(),
+                                ("grant_type", "code", "client_id", "client_secret", "redirect_uri", "code_verifier"))
+            if (params["grant_type"] != "authorization_code" or params["client_id"] != server.client_id
+                    or not hmac.compare_digest(params["client_secret"].encode(), server.secret)
+                    or params["redirect_uri"] != server.redirect_uri):
                 raise Rejected
         except (ValueError, Rejected):
-            self.finish_response(400, {"error": "invalid_request"})
+            self.reply(400, {"error": "invalid_request"})
             return
         try:
-            ticket = self.server.issue_identity(params)
+            ticket = server.issue_identity(params)
         except Rejected:
-            self.finish_response(400, {"error": "invalid_grant"})
+            self.reply(400, {"error": "invalid_grant"})
             return
-        except (OSError, ValueError, KeyError, TypeError, ProfileStorageError) as error:
+        except (OSError, ValueError, KeyError, TypeError) as error:
             print(f"Mattermost identity exchange failed ({type(error).__name__})", file=sys.stderr)
-            self.finish_response(502, {"error": "temporarily_unavailable"})
+            self.reply(502, {"error": "temporarily_unavailable"})
             return
-        self.finish_response(
-            200, {"access_token": ticket, "token_type": "Bearer", "expires_in": 60}
-        )
+        self.reply(200, {"access_token": ticket, "token_type": "Bearer", "expires_in": 60})
+
+
+def main():
+    with Adapter() as adapter:
+        threading.Thread(target=adapter.follow_feed, daemon=True).start()
+        adapter.serve_forever()
 
 
 if __name__ == "__main__":
-    with Adapter() as adapter:
-        threading.Thread(target=adapter.profiles.run, daemon=True).start()
-        adapter.serve_forever()
+    main()

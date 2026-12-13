@@ -5,6 +5,6 @@ if (!window.osaiRocketLoginClick) {
     if (button?.textContent.trim() !== 'Sign in with OSAI Defense') return;
     event.preventDefault();
     event.stopPropagation();
-    location.assign('/oauth/osai?' + new URLSearchParams({ return: location.href }));
+    location.assign('/auth/osai/signin?' + new URLSearchParams({ return: location.href }));
   }, true);
 }

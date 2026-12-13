@@ -1,0 +1,8 @@
+{
+  "name": "osai-rocket-wsproxy",
+  "private": true,
+  "description": "Rocket.Chat long-lived connections behind the OSAI gate, closable per provider login",
+  "dependencies": {
+    "http-proxy": "1.18.1"
+  }
+}

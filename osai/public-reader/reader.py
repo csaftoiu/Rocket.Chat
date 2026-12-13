@@ -25,6 +25,7 @@ ROOM_FIELDS = {"name": 1, "fname": 1, "teamId": 1, "prid": 1}
 MESSAGE_FIELDS = {"msg": 1, "u.name": 1, "u.username": 1, "ts": 1, "editedAt": 1,
                   "tcount": 1, "tmid": 1, "file": 1, "files": 1}
 ASSETS = Path(__file__).parent
+SHARED_SESSION = re.compile(r"(?:^|;)\s*osai_s=[^;\s]")
 
 
 def valid_id(value):
@@ -163,7 +164,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy",
-                         "default-src 'none'; style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'")
+                         "default-src 'none'; style-src 'self'; font-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'")
 
     def send(self, body, content_type="text/html; charset=utf-8", status=HTTPStatus.OK):
         self.response_headers(status, content_type, len(body))
@@ -270,24 +271,27 @@ class Handler(BaseHTTPRequestHandler):
 
     def page(self, title, body, native=None):
         server = self.server
-        native = sign_in = signup = script = ""
-        if os.environ.get("OSAI_ROCKET_GUEST_ONLY") != "true":
-            script = '<script src="/public/return.js" defer></script>'
-            request = urlsplit(self.path)
-            current = server.origin + request._replace(scheme="", netloc="", fragment="").geturl()
-            args = urlencode({"return": current})
-            sign_in = link(f"{server.auth}/sso/signin?{args}", "Sign in", ' class="sign-in" data-sso')
-            signup = link(f"{server.auth}/sso/signup?{args}", "Create account", ' data-sso')
-            native = link(native or "/", "Open in Rocket.Chat")
-        website = link(server.website, "OSAI Defense", ' class="brand"')
-        forum = link(server.forum, "Forum & Wiki")
-        mattermost = link(f"{server.chat}/public/", "Mattermost")
+        current = server.origin + urlsplit(self.path)._replace(scheme="", netloc="", fragment="").geturl()
+        args = urlencode({"return": current})
+        # osai_s (Domain of the shared identity) only says which links to offer; it grants nothing.
+        if SHARED_SESSION.search(self.headers.get("Cookie", "")):
+            account = (link(f"{server.auth}/sso/account", "Account")
+                       + link(f"{server.auth}/sso/signout?{args}", "Sign out", " data-sso"))
+        else:
+            account = link(f"{server.auth}/sso/signin?{args}", "Sign in", " data-sso")
+        sites = "".join(link(url, label, ' aria-current="page"' if label == "Rocket.Chat" else "") for url, label in (
+            (f"{server.website}/", "Website"), (f"{server.forum}/", "Forum & Wiki"),
+            (f"{server.chat}/", "Mattermost"), (f"{server.origin}/", "Rocket.Chat")))
+        actions = [] if native is None else [link("/public/", "All public channels")]
+        if native and os.environ.get("OSAI_ROCKET_GUEST_ONLY") != "true":
+            actions.append(link(native, "Open in Rocket.Chat"))
+        actions = f'<p class="actions">{"".join(actions)}</p>' if actions else ""
         self.send(f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{escape(title)} · OSAI Defense</title><link rel="stylesheet" href="/public/reader.css">
-{script}</head><body>
-<header><nav aria-label="OSAI Defense">{website}{forum}{mattermost}<a href="/public">Public channels</a>{native}{sign_in}{signup}</nav></header>
-<main><h1>{escape(title)}</h1>{body}</main></body></html>""".encode())
+<script src="/public/return.js" defer></script></head><body>
+<header><nav aria-label="OSAI Defense sites"><div>{sites}</div><div>{account}</div></nav></header>
+<main><h1>{escape(title)}</h1>{actions}{body}</main></body></html>""".encode())
 
 
 @contextmanager

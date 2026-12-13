@@ -76,3 +76,21 @@ body, body *:not(code):not(pre):not(kbd):not(samp):not(code *):not(pre *):not(.k
 .osai-home .osai-links a:hover { border-color: var(--osai-blue); }
 
 :focus-visible { outline: none; box-shadow: 0 0 0 3px var(--osai-paper), 0 0 0 6px var(--osai-blue) !important; }
+
+/* Shared OSAI site bar (osai/sso/session.js), identical to the other three sites. The band is reserved from the
+   first paint so the app never shifts when the bar's links arrive. */
+:root { --osai-bar-h: 49px; }
+#react-root { position: fixed !important; inset: var(--osai-bar-h) 0 0 0 !important; height: auto !important; }
+body::before { content: ''; position: fixed; inset: 0 0 auto 0; height: var(--osai-bar-h); background: var(--osai-ivory);
+  border-bottom: 1px solid var(--osai-rule); box-sizing: border-box; }
+.osai-bar { position: fixed; inset: 0 0 auto 0; z-index: 10; box-sizing: border-box; min-height: var(--osai-bar-h);
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 1rem;
+  padding-inline: max(clamp(1.1rem, 0.6rem + 2.4vw, 2.5rem), calc((100vw - 1240px) / 2));
+  background: var(--osai-ivory); border-bottom: 1px solid var(--osai-rule);
+  font: 600 .875rem/1.2 var(--osai-sans); }
+.osai-bar div { display: flex; flex-wrap: wrap; gap: 0 1rem; }
+.osai-bar a { display: inline-flex; align-items: center; min-height: 44px; padding-inline: .35rem; border-radius: 4px;
+  color: var(--osai-navy-900) !important; text-decoration: none; }
+.osai-bar a:hover { background: #f4efe3; }
+.osai-bar a:focus-visible { outline: 2px solid var(--osai-blue); outline-offset: 1px; box-shadow: none !important; }
+.osai-bar a[aria-current='page'] { color: var(--osai-blue-600) !important; font-weight: 700; }

@@ -1,7 +1,9 @@
 """Supervise Rocket and its support processes without sharing their credentials."""
+import json
 import os
 import re
 import signal
+import secrets
 import ssl
 import subprocess
 import sys
@@ -15,7 +17,6 @@ BASE = Path("/opt/osai")
 MONGO_ADDRESS = "localhost:27018"
 MONGO_CLIENTS = {
     "MONGO_URL": "OSAI_ROCKET_MONGO_TLS_CLIENT_PEM",
-    "OSAI_ADAPTER_MONGO_URL": "OSAI_ADAPTER_MONGO_TLS_CLIENT_PEM",
     "OSAI_READER_MONGO_URL": "OSAI_READER_MONGO_TLS_CLIENT_PEM",
 }
 MONGO_CA = "OSAI_MONGO_TLS_CA_PEM"
@@ -60,9 +61,7 @@ def mongo_tls_uri(uri, ca_path, client_path):
 
 
 def configure_mongo_tls(directory):
-    clients = MONGO_CLIENTS.copy()
-    if os.environ.get("OSAI_ROCKET_GUEST_ONLY") == "true":
-        del clients["OSAI_ADAPTER_MONGO_URL"]
+    clients = MONGO_CLIENTS
     uris = required(" ".join(clients))
     pems = required(" ".join([MONGO_CA, *clients.values()]))
     ca = directory / "ca.pem"
@@ -132,6 +131,24 @@ def stop_children(children):
         child.wait()
 
 
+def custom_scripts(public):
+    """Rocket's stock custom scripts: load the shared session and bar script with this deployment's origins."""
+    data = {"chat": public["OSAI_CHAT_URL"], "auth": public["OSAI_AUTH_URL"], "www": public["OSAI_WWW_URL"],
+            "forum": public["OSAI_FORUM_URL"]}
+    loader = (
+        "if (!document.getElementById('osai-session')) {"
+        " const s = document.createElement('script'); s.id = 'osai-session'; s.src = '/osai-theme/session.js';"
+        f" Object.assign(s.dataset, {json.dumps(data)}); document.head.append(s);"
+        " } else { window.osaiRocketSession?.check(); }\n"
+    )
+    scripts = BASE / "scripts"
+    return {
+        "OVERWRITE_SETTING_Custom_Script_Logged_Out": loader + (scripts / "custom-script-logged-out.js").read_text(),
+        "OVERWRITE_SETTING_Custom_Script_Logged_In": loader + (scripts / "custom-script-logged-in.js").read_text(),
+        "OVERWRITE_SETTING_Custom_Script_On_Logout": (scripts / "custom-script-on-logout.js").read_text(),
+    }
+
+
 def start(mongo, directory):
     guest_only = os.environ.get("OSAI_ROCKET_GUEST_ONLY") == "true"
     public = {}
@@ -146,25 +163,29 @@ def start(mongo, directory):
     origin = public["OSAI_ROCKET_URL"]
     public["ROOT_URL"] = origin
     if not guest_only:
-        adapter = public | required(
-            "OSAI_ROCKET_CLIENT_ID OSAI_ROCKET_CLIENT_SECRET OSAI_SSO_CLIENT_ID OSAI_SSO_CLIENT_SECRET "
-            "OSAI_ROCKET_SYNC_USER OSAI_ROCKET_SYNC_PASSWORD"
-        ) | {
-            "OSAI_ADAPTER_MONGO_URL": mongo["OSAI_ADAPTER_MONGO_URL"],
+        # Rocket and the adapter are each other's only OAuth peers inside this container: a fresh pair per start.
+        adapter = public | required("OSAI_SSO_CLIENT_ID OSAI_SSO_CLIENT_SECRET") | {
+            "OSAI_ROCKET_CLIENT_ID": secrets.token_urlsafe(18),
+            "OSAI_ROCKET_CLIENT_SECRET": secrets.token_urlsafe(32),
             "OSAI_ROCKET_ORIGIN": origin,
             "OSAI_FORUM_ORIGIN": public["OSAI_FORUM_URL"],
             "OSAI_WWW_ORIGIN": public["OSAI_WWW_URL"],
             "OSAI_CHAT_BACKEND_URL": os.environ.get("OSAI_CHAT_BACKEND_URL", public["OSAI_CHAT_URL"]),
-            "OSAI_ROCKET_BACKEND_URL": "http://127.0.0.1:3000",
             "OSAI_ROCKET_ADAPTER_HOST": "127.0.0.1",
             "OSAI_ROCKET_ADAPTER_PORT": "3200",
+            "OSAI_ROCKET_WSPROXY_CONTROL_URL": "http://127.0.0.1:3301",
         }
+        connections = {"PATH": public["PATH"], "OSAI_ROCKET_WSPROXY_PORT": "3300",
+                       "OSAI_ROCKET_WSPROXY_CONTROL_PORT": "3301"}
     reader = public | required(
         "OSAI_UPLOAD_BUCKET OSAI_UPLOAD_ENDPOINT OSAI_UPLOAD_REGION "
         "OSAI_READER_UPLOAD_ACCESS_KEY OSAI_READER_UPLOAD_SECRET_KEY"
     ) | {"OSAI_READER_MONGO_URL": mongo["OSAI_READER_MONGO_URL"]}
     rocket = public | {
         "MONGO_URL": mongo["MONGO_URL"],
+        # The Worker sets X-Forwarded-For to the visitor's address; Rocket's per-address limits then apply per visitor.
+        "HTTP_FORWARDED_COUNT": "1",
+        "OVERWRITE_SETTING_theme-custom-css": (BASE / "theme" / "osai.css").read_text(),
         "OVERWRITE_SETTING_Site_Url": origin,
         "OVERWRITE_SETTING_FileUpload_Storage_Type": "AmazonS3",
         "OVERWRITE_SETTING_FileUpload_S3_Bucket": reader["OSAI_UPLOAD_BUCKET"],
@@ -185,17 +206,26 @@ def start(mongo, directory):
         rocket["OVERWRITE_SETTING_Accounts_OAuth_Custom-Osai"] = "false"
         reader["OSAI_ROCKET_GUEST_ONLY"] = "true"
     else:
+        # Stock merging matches only a user already linked to the same Mattermost id (username AND
+        # services.osai.id), so it never takes over another account; it refreshes the display name at each sign-in.
         rocket.update({
             "OVERWRITE_SETTING_Accounts_OAuth_Custom-Osai": "true",
             "Accounts_OAuth_Custom_Osai_url": origin,
             "Accounts_OAuth_Custom_Osai_id": adapter["OSAI_ROCKET_CLIENT_ID"],
             "Accounts_OAuth_Custom_Osai_secret": adapter["OSAI_ROCKET_CLIENT_SECRET"],
-            "Accounts_OAuth_Custom_Osai_merge_users": "false",
-            "OVERWRITE_SETTING_Accounts_OAuth_Custom-Osai-merge_users": "false",
+            "OVERWRITE_SETTING_Accounts_OAuth_Custom-Osai-id": adapter["OSAI_ROCKET_CLIENT_ID"],
+            "OVERWRITE_SETTING_Accounts_OAuth_Custom-Osai-secret": adapter["OSAI_ROCKET_CLIENT_SECRET"],
+            "Accounts_OAuth_Custom_Osai_merge_users": "true",
+            "OVERWRITE_SETTING_Accounts_OAuth_Custom-Osai-merge_users": "true",
             "OVERWRITE_SETTING_Accounts_OAuth_Custom-Osai-url": origin,
+            # The adapter's gate holds a provider login for at most as long as a Rocket.Chat login token lives.
+            "OVERWRITE_SETTING_Accounts_LoginExpiration": "1",
+            **custom_scripts(public),
         })
     if os.environ.get("OSAI_ROCKET_PRIVATE_BOOTSTRAP") == "true":
         rocket["RC_DISABLE_STATISTICS_REPORTING"] = "true"
+        if not guest_only:
+            adapter["OSAI_ROCKET_PRIVATE_BOOTSTRAP"] = "true"
     for name in ("ADMIN_USERNAME", "ADMIN_NAME", "ADMIN_PASS", "NODE_EXTRA_CA_CERTS"):
         if name in os.environ:
             rocket[name] = os.environ[name]
@@ -210,6 +240,7 @@ def start(mongo, directory):
     ]
     if not guest_only:
         commands.insert(1, ([sys.executable, "-u", str(BASE / "adapter.py")], adapter, 30))
+        commands.insert(2, (["node", str(BASE / "wsproxy" / "proxy.cjs")], connections, 31))
     children = []
 
     def stop(*_):
