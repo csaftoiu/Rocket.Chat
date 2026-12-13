@@ -99,6 +99,7 @@ body::before { content: ''; position: fixed; inset: 0 0 auto 0; height: var(--os
 .osai-bar div:first-child a:nth-child(1) { width: 64px; }
 .osai-bar div:first-child a:nth-child(2) { width: 107px; }
 .osai-bar div:first-child a:nth-child(3) { width: 93px; }
+.osai-bar div:first-child a:nth-child(4) { width: 96px; } /* as on Mattermost */
 /* The account slot likewise (Public Sans 600 at 14px: 55.4, 55.3 and 45.2 px). */
 .osai-bar a[href*='/sso/account'], .osai-bar a[data-osai='signout'] { width: 56px; }
 .osai-bar a[data-osai='signin'] { width: 46px; }

@@ -21,6 +21,7 @@ header a { white-space: nowrap; box-sizing: content-box; }
 header nav div:first-child a:nth-child(1) { width: 64px; }
 header nav div:first-child a:nth-child(2) { width: 107px; }
 header nav div:first-child a:nth-child(3) { width: 93px; }
+header nav div:first-child a:nth-child(4) { width: 96px; } /* as on Mattermost */
 header a[href*="/sso/account"], header a[href*="/sso/signout"] { width: 56px; }
 header a[href*="/sso/signin"] { width: 46px; }
 /* Narrow screens: the Forum's layout (see theme/osai.css). */
