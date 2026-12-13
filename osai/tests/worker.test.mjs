@@ -17,7 +17,7 @@ const { default: worker, Rocket } = await import(file);
 async function call(path, { headers = {}, env = {} } = {}) {
   const reached = [];
   const ROCKET = { getByName: () => ({ fetch: async request => { reached.push(request); return new Response("rocket"); } }) };
-  const response = await worker.fetch(new Request("https://chat.osaid.io" + path, { headers }), { ROCKET, ...env });
+  const response = await worker.fetch(new Request("https://chat.osaid.io" + path, { headers }), { ROCKET, OSAI_ROCKET_MEMBER_ACCESS: "open", ...env });
   return { response, reached: reached.length };
 }
 
@@ -43,6 +43,43 @@ test("bootstrap and guest-only modes keep their own answers", async () => {
   assert.deepEqual([bootstrap.response.status, bootstrap.reached], [404, 0]);
   const guest = await call("/", { headers: { Cookie: "osai_s=h1" }, env: { OSAI_ROCKET_GUEST_ONLY: "true" } });
   assert.deepEqual([guest.response.status, guest.reached], [302, 0]);
+});
+
+crypto.subtle.timingSafeEqual ??= (a, b) => a.length === b.length && a.every((byte, i) => byte === b[i]); // Workers-only
+const sha = async value => Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))).toString("hex");
+
+test("members mode admits nobody without an explicit access setting, and only the acceptance cookie during acceptance", async () => {
+  const soon = Math.floor(Date.now() / 1000) + 3600;
+  const good = `acceptance ${await sha("tok-1")}@${soon},${await sha("tok-2")}@${soon}`;
+  const forwarded = [];
+  const ROCKET = { getByName: () => ({ fetch: async request => { forwarded.push(request); return new Response("rocket"); } }) };
+  const ask = (access, cookie, extra = {}) => worker.fetch(new Request("https://chat.osaid.io/channel/general",
+    { headers: { ...(cookie ? { Cookie: cookie } : {}), ...extra } }), { ROCKET, OSAI_ROCKET_MEMBER_ACCESS: access });
+  const cases = [
+    [undefined, "__Host-osai_accept=tok-1", 503], ["", "__Host-osai_accept=tok-1", 503], ["closed", "", 503],
+    [`acceptance ${await sha("tok-1")}@${soon},${await sha("tok-1")}@${soon}`, "__Host-osai_accept=tok-1", 503],
+    [`acceptance ${(await sha("tok-1")).toUpperCase()}@${soon}`, "__Host-osai_accept=tok-1", 503],
+    [`acceptance ${await sha("tok-1")}@${soon + 2 * 86400}`, "__Host-osai_accept=tok-1", 503],
+    [`acceptance ${await sha("tok-1")}@${soon - 7200}`, "__Host-osai_accept=tok-1", 503],
+    [good, "", 503], [good, "__Host-osai_accept=nope", 503], [good, "__Host-osai_accept=", 503],
+    [good, "__Host-osai_accept=tok-1; __Host-osai_accept=tok-1", 503],
+    [good, "osai_accept=tok-1", 503], [good, "a=1; __Host-osai_accept=tok-2; rc_uid=u", 200],
+    ["open", "", 200],
+  ];
+  for (const [access, cookie, status] of cases) {
+    const response = await ask(access, cookie);
+    assert.equal(response.status, status, `${access} / ${cookie}`);
+    if (status === 503) assert.equal(response.headers.get("Cache-Control"), "no-store");
+  }
+  assert.equal((await ask(good, "", { Upgrade: "websocket" })).status, 503, "WebSockets too");
+  assert.equal(forwarded.length, 2);
+  assert.equal(forwarded[0].headers.get("Cookie"), "a=1; rc_uid=u", "stripped before forwarding");
+  const only = await ask(good, "__Host-osai_accept=tok-1");
+  assert.equal([only.status, forwarded[2].headers.has("Cookie")].join(), "200,false");
+  // The hold's answer stays reachable; guest-only and bootstrap modes keep their own gates.
+  const maintenance = await worker.fetch(new Request("https://chat.osaid.io/public/"), { ROCKET, OSAI_ROCKET_MAINTENANCE: "1" });
+  assert.equal([maintenance.status, forwarded.length].join(), "200,4");
+  assert.equal((await call("/public/", { env: { OSAI_ROCKET_GUEST_ONLY: "true" } })).reached, 1);
 });
 
 // The Durable Object with a stand-in container and storage (one object per `restart`, sharing both).

@@ -271,6 +271,38 @@ deploy without it. Roll back the same way: hold until `stopped`, then deploy the
 earlier Worker. A Worker without this hold ignores the record and would adopt
 whatever container is running.
 
+## Private acceptance
+
+In members mode (`OSAI_ROCKET_GUEST_ONLY` not `true`, no bootstrap token) the
+Worker requires `OSAI_ROCKET_MEMBER_ACCESS`. Without it, or with any value it
+cannot parse, every request gets the maintenance 503 (`Cache-Control:
+no-store`) and the Worker logs `Rocket.Chat member access misconfigured`, so
+a members deploy that omits the setting admits nobody.
+
+- `open`: the release; everyone reaches the workspace as usual.
+- `acceptance <digest>@<expiry>[,<digest>@<expiry>…]`: operator-only acceptance
+  on the canonical origin. `<digest>` is the lowercase hex SHA-256 of a random
+  token, `<expiry>` is in Unix seconds and at most 24 hours ahead; digests
+  must be distinct. Every request (pages, APIs, the reader and WebSockets) needs
+  exactly one `__Host-osai_accept` cookie whose token matches an unexpired
+  digest; anything else gets the maintenance 503 before reaching the workspace.
+  The hold (`OSAI_ROCKET_MAINTENANCE=1`) still answers as described above.
+
+The Worker removes `__Host-osai_accept` from every request it forwards. Generate
+the token into a mode-0600 file and print only the digest and expiry:
+
+```sh
+umask 077 && python3 -c 'import hashlib,secrets,sys,time
+t=secrets.token_urlsafe(32); open(sys.argv[1],"x").write(t)
+print(hashlib.sha256(t.encode()).hexdigest()+"@"+str(int(time.time())+4*3600))' <token-file>
+```
+
+The browser automation reads the file and adds the cookie itself (host-only on
+`chat.osaid.io`, `Path=/`, `Secure`, `HttpOnly`, `SameSite=Lax`, the same
+expiry). The token never goes in a URL, command line, header log, trace or
+screenshot. End acceptance by deploying with `open` (release) or the hold, then
+delete the token file.
+
 ## Legacy profile-sync bootstrap (not part of v3)
 
 Before the gate, the launch created a profile-sync account (`OSAI_ROCKET_SYNC_USER`

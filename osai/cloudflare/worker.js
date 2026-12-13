@@ -61,11 +61,57 @@ async function bootstrapAllowed(request, pathname, token) {
   return crypto.subtle.timingSafeEqual(expected, received);
 }
 
+// Members mode states its access explicitly (README "Private acceptance"): OSAI_ROCKET_MEMBER_ACCESS is "open" for
+// the release, or "acceptance <sha256 hex>@<expiry, unix seconds>[,…]" for operator-only acceptance: then every
+// request needs exactly one __Host-osai_accept cookie whose SHA-256 is a listed, unexpired digest. Missing, malformed
+// or duplicated configuration admits nobody.
+const acceptCookie = "__Host-osai_accept";
+const acceptanceEntry = /^([0-9a-f]{64})@([0-9]{10})$/;
+const acceptanceMaxLife = 24 * 60 * 60;
+
+function memberAccess(value, now = Date.now() / 1000) {
+  if (value === "open") return "open";
+  const [kind, list, ...rest] = (value ?? "").split(" ");
+  if (kind !== "acceptance" || !list || rest.length) return null;
+  const digests = [];
+  for (const entry of list.split(",")) {
+    const [, digest, expiry] = entry.match(acceptanceEntry) ?? [];
+    if (!digest || digests.some(d => d.digest === digest) || +expiry > now + acceptanceMaxLife) return null;
+    digests.push({ digest, expiry: +expiry });
+  }
+  return digests;
+}
+
+// The Cookie header without the acceptance cookie, and that cookie's values.
+function splitAcceptCookie(header) {
+  const values = [];
+  const rest = (header ?? "").split(";").filter(part => {
+    const [name, ...value] = part.trim().split("=");
+    if (name !== acceptCookie) return true;
+    values.push(value.join("="));
+    return false;
+  });
+  return { values, rest: rest.map(part => part.trim()).filter(Boolean).join("; ") };
+}
+
+async function accepted(values, digests, now = Date.now() / 1000) {
+  if (values.length !== 1 || !values[0]) return false;
+  const hex = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(values[0])))]
+    .map(byte => byte.toString(16).padStart(2, "0")).join("");
+  const encoder = new TextEncoder();
+  let match = false;
+  for (const { digest, expiry } of digests) {
+    match = crypto.subtle.timingSafeEqual(encoder.encode(hex), encoder.encode(digest)) && expiry > now || match;
+  }
+  return match;
+}
+
 const startupStages = new Map([
   [20, "runtime-config"], [21, "access-launch"], [22, "mongo-timeout"],
   [23, "mongo-preflight"], [24, "mongo-topology"], [25, "access-exit"],
   [26, "child-launch"], [27, "rocket-exit"], [28, "reader-exit"],
   [29, "proxy-exit"], [30, "adapter-exit"], [31, "connections-exit"],
+  [32, "admin-preflight"],
 ]);
 
 // Reader pages need only the reader; Rocket.Chat's own routes need Rocket.Chat and, with sign-in on, its first
@@ -274,6 +320,15 @@ export default {
     const url = new URL(request.url);
     if (url.hostname !== origin) return new Response(null, { status: 404 });
     const token = env.OSAI_ROCKET_BOOTSTRAP_TOKEN;
+    const cookies = splitAcceptCookie(request.headers.get("Cookie"));
+    if (modeOf(env) === "members" && env.OSAI_ROCKET_MAINTENANCE !== "1") {
+      // Before anything reaches the workspace, WebSockets included; the hold's own answer stays reachable.
+      const access = memberAccess(env.OSAI_ROCKET_MEMBER_ACCESS);
+      if (access === null) console.error("Rocket.Chat member access misconfigured: admitting nobody");
+      if (access !== "open" && !(access && await accepted(cookies.values, access))) {
+        return held(null, "Rocket.Chat is paused for maintenance");
+      }
+    }
     if (env.OSAI_ROCKET_GUEST_ONLY === "true") {
       if (bareRoot(request, url)) return Response.redirect(new URL("/public/", url), 302);
       if (!guestAllowed(request, url.pathname)) return new Response(null, { status: 404 });
@@ -288,6 +343,10 @@ export default {
     }
     const forwarded = new Request(request);
     forwarded.headers.delete(bootstrapHeader);
+    if (cookies.values.length) {
+      if (cookies.rest) forwarded.headers.set("Cookie", cookies.rest);
+      else forwarded.headers.delete("Cookie");
+    }
     forwarded.headers.set("X-Forwarded-Host", origin);
     forwarded.headers.delete("X-Forwarded-For");
     const client = request.headers.get("CF-Connecting-IP");
