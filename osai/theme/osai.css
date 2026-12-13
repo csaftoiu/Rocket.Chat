@@ -81,6 +81,8 @@ body, body *:not(code):not(pre):not(kbd):not(samp):not(code *):not(pre *):not(.k
    first paint so the app never shifts when the bar's links arrive. */
 :root { --osai-bar-h: 49px; }
 #react-root { position: fixed !important; inset: var(--osai-bar-h) 0 0 0 !important; height: auto !important; }
+/* osai/sso/session.js: the previous account stays out of sight while a shared sign-out is applied. */
+.osai-held #react-root { visibility: hidden !important; }
 body::before { content: ''; position: fixed; inset: 0 0 auto 0; height: var(--osai-bar-h); background: var(--osai-ivory);
   border-bottom: 1px solid var(--osai-rule); box-sizing: border-box; }
 .osai-bar { position: fixed; inset: 0 0 auto 0; z-index: 10; box-sizing: border-box; min-height: var(--osai-bar-h);
@@ -91,6 +93,12 @@ body::before { content: ''; position: fixed; inset: 0 0 auto 0; height: var(--os
 .osai-bar div { display: flex; flex-wrap: wrap; gap: 0 1rem; }
 .osai-bar a { display: inline-flex; align-items: center; min-height: 44px; padding-inline: .35rem; border-radius: 4px;
   color: var(--osai-navy-900) !important; text-decoration: none; }
+/* The site links keep their Public Sans widths (as on the Forum) while a fallback font shows, so Rocket.Chat's link
+   does not move when the web font arrives. */
+.osai-bar a { white-space: nowrap; }
+.osai-bar div:first-child a:nth-child(1) { width: 64px; }
+.osai-bar div:first-child a:nth-child(2) { width: 107px; }
+.osai-bar div:first-child a:nth-child(3) { width: 93px; }
 .osai-bar a:hover { background: #f4efe3; }
 .osai-bar a:focus-visible { outline: 2px solid var(--osai-blue); outline-offset: 1px; box-shadow: none !important; }
 .osai-bar a[aria-current='page'] { color: var(--osai-blue-600) !important; font-weight: 700; }

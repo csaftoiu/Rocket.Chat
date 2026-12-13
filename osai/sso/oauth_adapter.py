@@ -10,7 +10,8 @@ only with a gate cookie bound to the Mattermost session grant of its own last si
 Mattermost user); Rocket.Chat session tokens the browser held before that trip are refused under it (only digests are
 kept; no token is sent anywhere). Mattermost's profile feed ends gates: an ended grant ends that browser's gate, a
 deactivated user all of theirs, and the connection proxy (wsproxy/proxy.cjs) then closes exactly those gates'
-open connections. The adapter holds no database credential and changes nothing in Rocket.Chat.
+open connections. Sooner still, a gate refuses requests once the browser's shared sign-in hint (osai_s, cleared by
+the provider's sign-out) differs from the one its trip landed with. The adapter holds no database credential and changes nothing in Rocket.Chat.
 
 Not established: which Rocket.Chat session belongs to the gate's Mattermost user. Rocket.Chat Community offers no
 supported way for a proxy to learn that without replaying the session's own token or a privileged account.
@@ -35,6 +36,7 @@ RETURN_COOKIE = "osai_return"
 TRIP_COOKIE = "osai_trip"
 PENDING_COOKIE = "__Host-osai_pending"
 GATE_COOKIE = "__Host-osai_gate"
+HINT_COOKIE = "osai_s"  # the shared identity's sign-in hint (Domain=osaid.io), cleared by its sign-out
 FEED_SECONDS = 15
 # Rocket.Chat login tokens live one day (Accounts_LoginExpiration); a gate never outlives that.
 GATE_SECONDS = 24 * 3600
@@ -73,9 +75,13 @@ def digest(token):
 class Gate:
     """One browser's provider login: the Mattermost session grant behind its last sign-in trip."""
 
-    def __init__(self, grant, mm_user_id, earlier):
+    def __init__(self, grant, mm_user_id, earlier, hint):
         self.grant, self.mm_user_id, self.expires = grant, mm_user_id, time.monotonic() + GATE_SECONDS
         self.earlier = earlier  # digests of Rocket.Chat tokens this browser held before the trip
+        # Digest of the shared sign-in hint (osai_s) the trip landed with. The provider clears it on sign-out in the
+        # browser, so a request without it is refused at once, before the feed ends the grant. Revocation only:
+        # the hint never opens or extends a gate.
+        self.hint = hint
 
 
 class Adapter(ThreadingHTTPServer):
@@ -169,7 +175,7 @@ class Adapter(ThreadingHTTPServer):
                 raise ValueError("Too many pending sign-in trips")
             self.trips[state] = (now + 600, earlier)
 
-    def open_gate(self, state):
+    def open_gate(self, state, hint):
         """The grant Mattermost recorded for this browser's prompt=none authorization (single use)."""
         found = self.call_chat("/plugins/org.osaidefense.sso/api/v1/grant?" + urlencode({"state": state}),
                                missing=(404,))
@@ -185,7 +191,7 @@ class Adapter(ThreadingHTTPServer):
             self.gates = {k: gate for k, gate in self.gates.items() if gate.expires > now}
             if len(self.gates) >= 65536:
                 raise ValueError("Too many Rocket.Chat gates")
-            self.gates[key] = Gate(grant, subject, earlier)
+            self.gates[key] = Gate(grant, subject, earlier, hint)
         return key, subject
 
     def gate(self, key):
@@ -267,8 +273,10 @@ class Handler(BaseHTTPRequestHandler):
         if server.bootstrap:
             return self.reply(204)
         gate = server.gate(jar.get(GATE_COOKIE))
+        if gate is not None and gate.hint and digest(jar.get(HINT_COOKIE)) != gate.hint:
+            gate = None  # signed out of the shared session in this browser
         if gate is None and jar.get(PENDING_COOKIE):
-            opened = server.open_gate(unquote(jar[PENDING_COOKIE]))
+            opened = server.open_gate(unquote(jar[PENDING_COOKIE]), digest(jar.get(HINT_COOKIE)))
             if opened:
                 key, subject = opened
                 # The landing of a sign-in trip. Expiring Rocket.Chat's session cookies (local storage is untouched)

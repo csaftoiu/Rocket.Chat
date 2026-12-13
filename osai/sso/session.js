@@ -1,6 +1,7 @@
 // Shared OSAI session and site bar on Rocket.Chat's own pages, loaded by the stock custom scripts.
 // osai_s (Domain=osaid.io, set by the shared identity) is a random value per Mattermost sign-in and grants nothing:
-// a new or missing value only triggers one status check with Mattermost, whose answer decides. Sign-in itself is
+// a new value only triggers one status check with Mattermost, whose answer decides, and a missing one (the
+// provider's sign-out clears it) only signs this tab out. Sign-in itself is
 // Rocket.Chat's stock OAuth login; provider sign-out and deactivation are enforced by the adapter's gate.
 (() => {
   if (window.osaiRocketSession) return;
@@ -18,6 +19,18 @@
   };
   const signIn = () => location.assign(`/auth/osai/login?return=${here()}`);
   const signOutLocal = () => new Promise((done) => (meteor() ? meteor().logout(() => done()) : done()));
+  // Meteor's logout waits for the server; once the gate has closed the connection it never answers, and a reload
+  // then meets the gate's refusal (the shared sign-in) instead. Signed out, Rocket.Chat's own guest screens show.
+  const signOutNow = () => Promise.race([signOutLocal(), new Promise((done) => setTimeout(done, 1500))])
+    .then(() => (userId() ? location.reload() : hold(false)));
+  // While the shared session is in doubt the previous account stays out of sight: the app is hidden and the bar
+  // shows the signed-out slot, from the moment the page is back in front, before any request.
+  let held = false;
+  const hold = (on) => {
+    held = on;
+    document.documentElement.classList.toggle('osai-held', on);
+    render();
+  };
 
   async function check() {
     if (busy) return;
@@ -40,18 +53,26 @@
           return;
         }
         if (hint === localStorage.getItem('osai.s')) return;
+        hold(true);
+        if (!hint) {
+          // The provider clears the hint when it signs this browser out.
+          await signOutNow();
+          return;
+        }
         const shared = await status();
         const current = meteor()?.user?.()?.username;
         if (!shared.signed_in) {
-          await signOutLocal();
+          await signOutNow();
         } else if (shared.username && current && shared.username !== current) {
           // Another account signed in elsewhere: follow it.
-          await signOutLocal();
+          await signOutNow();
           sessionStorage.setItem('osai.tried', hint);
           signIn();
+          return;
         } else {
           localStorage.setItem('osai.s', hint);
         }
+        hold(false);
       } else if (hint && sessionStorage.getItem('osai.tried') !== hint) {
         // One silent attempt per shared sign-in value and tab; a refusal never loops.
         sessionStorage.setItem('osai.tried', hint);
@@ -59,6 +80,7 @@
       }
     } catch {
       // Provider unreachable: keep the current state; the next shared value or focus retries.
+      if (held && userId()) hold(false);
     } finally {
       busy = false;
       render();
@@ -71,25 +93,34 @@
   const bar = served ?? document.createElement('nav');
   bar.className = 'osai-bar';
   bar.setAttribute('aria-label', 'OSAI Defense sites');
-  function render() {
-    if (served) return;
-    const anchor = ([href, label, kind]) => {
-      const a = document.createElement('a');
-      a.href = href;
-      a.textContent = label;
-      if (kind) a.dataset.osai = kind;
-      if (label === 'Rocket.Chat') a.setAttribute('aria-current', 'page');
-      return a;
-    };
+  const anchor = ([href, label, kind]) => {
+    const a = document.createElement('a');
+    a.href = href;
+    a.textContent = label;
+    if (kind) a.dataset.osai = kind;
+    if (label === 'Rocket.Chat') a.setAttribute('aria-current', 'page');
+    return a;
+  };
+  if (!served) {
     const sites = document.createElement('div');
     sites.append(...[[`${www}/`, 'Website'], [`${forum}/`, 'Forum & Wiki'], [`${chat}/`, 'Mattermost'],
       ['/', 'Rocket.Chat']].map(anchor));
-    const account = document.createElement('div');
-    account.append(...(userId()
+    bar.replaceChildren(sites, document.createElement('div'));
+  }
+  // Only the account slot changes, and only when the state does (the served slot is the signed-in one).
+  let known = false; // a served page keeps its signed-in slot while Rocket.Chat boots, until a sign-out
+  function render() {
+    const id = userId();
+    known ||= Boolean(id);
+    const signedIn = !held && (Boolean(id) || (Boolean(served) && !known));
+    const account = bar.lastElementChild;
+    if (account.dataset.signedIn === String(signedIn)) return;
+    account.dataset.signedIn = String(signedIn);
+    account.replaceChildren(...(signedIn
       ? [[`${auth}/sso/account`, 'Account'], ['/auth/osai/signout', 'Sign out', 'signout']]
       : [['/auth/osai/signin', 'Sign in', 'signin']]).map(anchor));
-    bar.replaceChildren(sites, account);
   }
+  if (served) bar.lastElementChild.dataset.signedIn = 'true';
   bar.addEventListener('click', (event) => {
     const link = event.target.closest('a[data-osai]');
     if (!link) return;
@@ -117,8 +148,21 @@
     }
   }, 2000);
 
+  // A sign-out elsewhere while this tab is in front, or Rocket.Chat's own sign-out: local cookie and state reads.
+  let seen = cookie('osai_s') ?? '';
+  setInterval(() => {
+    const hint = cookie('osai_s') ?? '';
+    if (hint !== seen && !busy) {
+      seen = hint;
+      check();
+    } else {
+      render();
+    }
+  }, 500);
+
   window.osaiRocketSession = { check };
   addEventListener('focus', check);
+  addEventListener('pageshow', (event) => event.persisted && check());
   document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && check());
   check();
 })();

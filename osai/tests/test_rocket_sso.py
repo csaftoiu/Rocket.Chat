@@ -196,6 +196,17 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual(self.adapter.end_gates(set(), {BOB}), 2)
         self.assertEqual([self.gate(c)[0] for c in (bob, other)], [401, 401])
 
+    def test_cleared_shared_hint_refuses_at_once_and_a_new_trip_reopens(self):
+        FakeMattermost.grants["s8"] = {"grant": "g8", "mm_user_id": ADA}
+        gate = self.gate("__Host-osai_pending=s8; osai_s=h1")[1]["X-OSAI-Cookie-1"].split(";")[0]
+        self.assertEqual(self.gate(f"{gate}; osai_s=h1")[0], 204)
+        self.assertEqual(self.gate(gate, navigate=True)[0], 401)  # the provider signed this browser out
+        self.assertEqual(self.gate(f"{gate}; osai_s=h2")[0], 401)
+        FakeMattermost.grants["s9"] = {"grant": "g9", "mm_user_id": ADA}
+        self.assertEqual(self.gate(f"{gate}; __Host-osai_pending=s9; osai_s=h2")[0], 204)  # relogin lands
+        self.assertEqual(self.gate("__Host-osai_pending=s10")[0], 401)  # a hint alone opens nothing
+        self.assertEqual(self.gate("osai_s=h2")[0], 401)
+
     def test_sign_out_ends_this_browser_gate(self):
         gate = self.open_gate("s7", ADA, "g7")
         status, headers, _ = fetch(f"{self.base}/auth/osai/signout?" + urlencode({"return": ORIGIN + "/home"}),

@@ -23,9 +23,10 @@ trap 'podman unshare rm -rf "$work"; git -C "$src" worktree prune' EXIT
 git -C "$work/src" apply --index "$here/provider-identity.patch"
 mkdir "$work/home" "$work/dist"
 
+# The checkout's .git at its own path: the worktree points there, and the version plugin reads git log.
 # The same steps as upstream CI (.github/actions/meteor-build): yarn install, package build, meteor build.
 podman run --rm --memory "${BUILD_MEMORY:-24g}" --cpus "${BUILD_CPUS:-16}" \
-	-v "$work/src:/src" -v "$work/home:/home/build" -v "$work/dist:/dist" \
+	-v "$work/src:/src" -v "$work/home:/home/build" -v "$work/dist:/dist" -v "$src/.git:$src/.git:ro" \
 	-e HOME=/home/build -e METEOR_RELEASE="$METEOR_RELEASE" -e NODE_OPTIONS=--max-old-space-size=14336 \
 	-e METEOR_ALLOW_SUPERUSER=1 \
 	-w /src "$NODE_IMAGE" sh -euc '
