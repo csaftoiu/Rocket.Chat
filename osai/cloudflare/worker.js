@@ -44,9 +44,18 @@ async function bootstrapAllowed(request, pathname, token) {
   return crypto.subtle.timingSafeEqual(expected, received);
 }
 
+const startupStages = new Map([
+  [20, "runtime-config"], [21, "access-launch"], [22, "mongo-timeout"],
+  [23, "mongo-preflight"], [24, "mongo-topology"], [25, "access-exit"],
+  [26, "child-launch"], [27, "rocket-exit"], [28, "reader-exit"],
+  [29, "proxy-exit"], [30, "adapter-exit"],
+]);
+
 export class Rocket extends DurableObject {
   async ready() {
     const container = this.ctx.container;
+    const startup = { stage: "runtime-config", exited: false };
+    this.startup = startup;
     if (!container.running) {
       const env = {};
       const guestOnly = this.env.OSAI_ROCKET_GUEST_ONLY === "true";
@@ -64,11 +73,18 @@ export class Rocket extends DurableObject {
         }
         env.OSAI_ROCKET_PRIVATE_BOOTSTRAP = "true";
       }
+      startup.stage = "container-launch";
       container.start({ image: container.images.base, instance: "standard-1", env, enableInternet: true });
     }
+    startup.stage = "readiness-timeout";
+    void container.monitor().then(
+      () => { startup.exited = true; startup.stage = "container-exit"; },
+      error => { startup.exited = true; startup.stage = startupStages.get(error?.exitCode) ?? "container-exit"; },
+    );
     await container.setInactivityTimeout(15 * 60 * 1000);
     const edge = container.getTcpPort(port);
     for (let attempt = 0; attempt < 110; attempt++) {
+      if (startup.exited) break;
       try {
         const ready = await edge.fetch("http://container/api/info", { headers: { "X-Forwarded-Host": origin }, signal: AbortSignal.timeout(1000) });
         await ready.body?.cancel();
@@ -94,7 +110,13 @@ export class Rocket extends DurableObject {
       forwarded.headers.delete("host");
       return await this.ctx.container.getTcpPort(port).fetch(forwarded);
     } catch {
-      return new Response("Rocket.Chat is unavailable", { status: 503, headers: { "Cache-Control": "no-store" } });
+      return new Response("Rocket.Chat is unavailable", {
+        status: 503,
+        headers: {
+          "Cache-Control": "no-store",
+          "X-OSAI-Rocket-Startup": this.startup?.stage ?? "proxy-request",
+        },
+      });
     }
   }
 }

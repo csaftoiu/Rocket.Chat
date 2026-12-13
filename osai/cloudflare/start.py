@@ -26,6 +26,11 @@ UNSUPPORTED_TLS_OPTIONS = {
 }
 
 
+class StartupFailure(Exception):
+    def __init__(self, code):
+        self.code = code
+
+
 def required(names):
     values = {name: os.environ[name] for name in names.split()}
     if not all(values.values()):
@@ -106,11 +111,11 @@ def check_mongo_route(uri):
         with MongoClient(uri, connect=False, directConnection=True, timeoutMS=15000) as client:
             info = client.admin.command("hello")
             client.get_default_database().users.find_one({}, {"_id": 1})
-    except PyMongoError:
-        raise ValueError("Private Mongo connection was not ready") from None
+    except PyMongoError as error:
+        raise StartupFailure(22 if error.timeout else 23) from None
     if (info.get("hosts") != [MONGO_ADDRESS] or info.get("me") != MONGO_ADDRESS
             or info.get("primary") != MONGO_ADDRESS or info.get("passives") or info.get("arbiters")):
-        raise ValueError("Mongo replica does not advertise the private loopback endpoint")
+        raise StartupFailure(24)
 
 
 def stop_children(children):
@@ -195,12 +200,12 @@ def start(mongo, directory):
         if name in os.environ:
             rocket[name] = os.environ[name]
     commands = [
-        (["docker-entrypoint.sh", "node", "main.js"], rocket),
-        ([sys.executable, "-u", str(BASE / "reader" / "reader.py")], reader),
-        (["nginx", "-e", "/dev/null", "-c", str(BASE / "nginx.conf"), "-g", "daemon off;"], public),
+        (["docker-entrypoint.sh", "node", "--dns-result-order=ipv4first", "main.js"], rocket, 27),
+        ([sys.executable, "-u", str(BASE / "reader" / "reader.py")], reader, 28),
+        (["nginx", "-e", "/dev/null", "-c", str(BASE / "nginx.conf"), "-g", "daemon off;"], public, 29),
     ]
     if not guest_only:
-        commands.insert(1, ([sys.executable, "-u", str(BASE / "adapter.py")], adapter))
+        commands.insert(1, ([sys.executable, "-u", str(BASE / "adapter.py")], adapter, 30))
     children = []
 
     def stop(*_):
@@ -209,16 +214,31 @@ def start(mongo, directory):
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     try:
-        tunnel = access_client(directory)
+        try:
+            tunnel = access_client(directory)
+        except OSError:
+            raise StartupFailure(21) from None
         children.append(tunnel)
-        check_mongo_route(mongo["MONGO_URL"])
+        try:
+            check_mongo_route(mongo["MONGO_URL"])
+        except StartupFailure:
+            if tunnel.poll() is not None:
+                raise StartupFailure(25) from None
+            raise
         if tunnel.poll() is not None:
-            return 1
-        for argv, environment in commands:
-            children.append(subprocess.Popen(argv, env=environment, start_new_session=True))
-        while all(child.poll() is None for child in children):
+            return 25
+        streams = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL} if guest_only else {}
+        for argv, environment, _ in commands:
+            try:
+                children.append(subprocess.Popen(argv, env=environment, start_new_session=True, **streams))
+            except OSError:
+                raise StartupFailure(26) from None
+        codes = [25, *(code for _, _, code in commands)]
+        while True:
+            for child, code in zip(children, codes):
+                if child.poll() is not None:
+                    return code
             time.sleep(0.25)
-        return 1
     finally:
         stop_children(children)
 
@@ -226,6 +246,11 @@ def start(mongo, directory):
 if __name__ == "__main__":
     try:
         with TemporaryDirectory(prefix="osai-mongo-") as directory:
-            sys.exit(start(configure_mongo_tls(Path(directory)), Path(directory)))
+            status = start(configure_mongo_tls(Path(directory)), Path(directory))
+    except StartupFailure as error:
+        status = error.code
     except (ValueError, KeyError, OSError):
-        sys.exit("Missing or invalid Rocket runtime configuration")
+        status = 20
+    if status:
+        print(f"Rocket startup stage {status}", file=sys.stderr)
+    sys.exit(status)
