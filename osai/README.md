@@ -98,10 +98,12 @@ server-side for the OAuth token and identity steps; the pod resolves that name t
 With `RocketOrigin` still empty:
 
 - `https://<rocket-origin>/` and `/public/` load signed out; `/api/info` answers.
-- `/auth/osai/login?return=https://<rocket-origin>/home` answers 302 to `<rocket-origin>/auth/osai/authorize`.
-- `/auth/osai/logout?return=https://<rocket-origin>/home` answers 200 with the page that clears the Rocket.Chat session.
-- `/auth/osai/signout?return=https://<rocket-origin>/home` answers 302 to `<chat-origin>/sso/signout`.
-- The same three endpoints answer 401 for a return URL on any origin other than the four sites (strict return check).
+- `/auth/osai/login?return=https://<rocket-origin>/home` answers 302 to `/oauth/osai` (Rocket.Chat's own OAuth start).
+  With `&fragment=browser` (only the gate's refusal of a page load adds it) it answers 200 with a page that paints
+  nothing, adds the browser's `#fragment` to the remembered page and continues to `/oauth/osai`.
+- `/auth/osai/signin?return=https://<rocket-origin>/home` answers 302 to `<auth-origin>/sso/signin`.
+- `/auth/osai/signout?return=https://<rocket-origin>/home` answers 302 to `<auth-origin>/sso/signout`.
+- The same three endpoints answer 401 for a return URL on any origin other than Rocket.Chat's own (strict return check).
 - "Sign in with OSAI Defense" reaches Mattermost and returns signed in to Rocket.Chat.
 
 ## Activation order
@@ -123,19 +125,27 @@ Rocket.Chat's stock Custom OAuth service `osai` (`deploy/env/sso.env`) talks to 
 Mattermost access token right after reading `/api/v4/users/me`, and hands Rocket.Chat only the immutable Mattermost user
 id (the account key; email is never used to link), the username and the display name (`trim(nickname)`, else the
 username). `rcadmin`, `rocket.cat` and `osai-sync` can never be signed into or renamed this way.
-`/auth/osai/login`, `/auth/osai/logout` and `/auth/osai/signout` are the sign-in and sign-out trip endpoints of the
-contract; the stock login scripts in `sso/custom-script-*.js` send the native Rocket.Chat buttons through them and keep
-the exact page.
+`/auth/osai/signin`, `/auth/osai/login` and `/auth/osai/signout` are the sign-in and sign-out trip endpoints; the
+shared bar (`sso/session.js`) and the stock login scripts in `sso/custom-script-*.js` send the native Rocket.Chat
+buttons through them. Every trip returns to the exact page, query and `#fragment`: the fragment travels inside
+`return` when a script builds the link, and the login page above adds it when the browser alone holds it. After
+sign-in the page script moves to that page inside the app (Rocket.Chat's router), without a second page load.
 
-## Profile sync
+## Provider gate (Cloudflare deployment)
 
-Every 60 seconds the adapter reads the provider's profile feed with the client credentials and applies username,
-display-name and active-status changes to Rocket.Chat users it has linked to a Mattermost id. It acts as the local
-service user `osai-sync` in the built-in `bot` role, to which provisioning adds exactly two permissions:
-`edit-other-user-info` and `edit-other-user-active-status`. Rocket.Chat asks for a second-factor confirmation on
-`users.update`, even for this non-admin account; the adapter answers with Rocket.Chat's stock password confirmation.
-Rocket.Chat refuses to deactivate a user who is the sole owner of a room or team; the adapter then keeps retrying
-without the destructive confirmation, so that user stays active in Rocket.Chat until ownership changes.
+In the hosted deployment (`cloudflare/`) nginx asks the adapter (`auth_request /auth/osai/gate`) before every
+Rocket.Chat request except the OAuth start and callback, `/api/info`, `/public` and the theme files. A gate opens only
+at the end of the provider's own prompt=none login (the grant Mattermost records for that login) and is held in
+memory in an HttpOnly `__Host-osai_gate` cookie for at most 24 hours. A refused page load starts a silent sign-in;
+the provider's `login_required` answer goes to the shared sign-in page. Rocket.Chat sessions from before the gate are
+refused. The adapter follows the provider's profile feed, without writing anything to Rocket.Chat: an ended
+provider login (shared sign-out, Mattermost logout) or a deactivated account closes that gate and, through the
+connection proxy (`wsproxy/`), only that login's open WebSocket connections. Unrelated users, tabs and drafts are
+untouched. Names reach Rocket.Chat at the next sign-in. In private bootstrap mode the gate is open, for the operator's
+existing procedure only.
+
+The legacy Podman installer (`deploy/`) predates the gate: its adapter settings and profile sync describe main
+before this change and are not wired for it.
 
 ## Public reader (optional)
 
@@ -153,8 +163,10 @@ and stop `osairocket-prod-reader`. The home page's "Read public channels" link t
 - Rocket.Chat sees every visitor as the edge's loopback address (`HTTP_FORWARDED_COUNT` is unset), so its per-IP
   limits are shared by all visitors. Its stock REST rate limit (10 calls per minute per endpoint by default) also
   applies to scripted clients.
-- Names and accounts are managed only in Mattermost; name changes reach Rocket.Chat on the next sync (up to about a
-  minute) or the next sign-in. Deactivation of a sole room or team owner does not reach Rocket.Chat (above).
+- Names and accounts are managed only in Mattermost; in the hosted deployment name changes reach Rocket.Chat at the
+  next sign-in, and a deactivated account loses access through the gate (above) while its Rocket.Chat record is kept.
+- Stock Rocket.Chat warns that Custom OAuth, which this sign-in uses, needs a Premium plan from 9.0.0: stay on 8.9.x
+  until that is resolved.
 - The installer targets a single host with rootless Podman; MongoDB is a single-node replica set without backups.
   Back up the `osairocket-prod-mongo` and `osairocket-prod-uploads` volumes yourself.
 

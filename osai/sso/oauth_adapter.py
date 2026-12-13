@@ -283,7 +283,7 @@ class Handler(BaseHTTPRequestHandler):
         location = ()
         if self.headers.get("X-OSAI-Navigate") == "navigate" and self.headers.get("X-OSAI-Method") == "GET":
             target = server.origin + self.headers.get("X-OSAI-URI", "/")
-            location = (("X-OSAI-Location", "/auth/osai/login?" + urlencode({"return": target})),)
+            location = (("X-OSAI-Location", "/auth/osai/login?" + urlencode({"return": target, "fragment": "browser"})),)
         self.reply(401, headers=location)
 
     def do_GET(self):
@@ -317,7 +317,8 @@ class Handler(BaseHTTPRequestHandler):
             elif target.path == "/auth/osai/login":
                 # Remember the page for the logged-in script, then run Rocket.Chat's own OAuth login. At most two
                 # automatic trips a minute: a third means sign-in cannot complete, and it never loops.
-                destination = self.query_return(target.query)
+                query = parameters(target.query, ("return",), ("fragment",)) if target.query else {}
+                destination = self.return_target(query.get("return", ""))
                 trips = jar.get(TRIP_COOKIE)
                 if trips == "2":
                     retry = "/auth/osai/signin?" + urlencode({"return": destination})
@@ -326,18 +327,20 @@ class Handler(BaseHTTPRequestHandler):
                         "<p>Rocket.Chat could not complete your OSAI Defense sign-in. "
                         f'<a href="{retry.replace("&", "&amp;")}">Sign in again</a></p>'))
                     return
-                # A fragment never reaches a server, and Rocket.Chat's own login drops the one the browser carries
-                # across redirects; this page (nothing painted) adds it to the remembered page before continuing.
-                carry = ("" if "#" in destination else
-                         f"if(location.hash)document.cookie={json.dumps(RETURN_COOKIE + '=')}+encodeURIComponent("
+                remembered = (f"{RETURN_COOKIE}={quote(destination, safe='')}; Max-Age=300{self.COOKIE_FLAGS}",
+                              f"{TRIP_COOKIE}={'2' if trips == '1' else '1'}; Max-Age=60{self.COOKIE_FLAGS}")
+                if query.get("fragment") != "browser" or "#" in destination:
+                    self.reply(302, location="/oauth/osai", cookies=remembered)
+                    return
+                # A refused page load may carry a fragment only the browser holds, and Rocket.Chat's own login drops
+                # it: this page (nothing painted) adds it to the remembered page before continuing.
+                carry = (f"if(location.hash)document.cookie={json.dumps(RETURN_COOKIE + '=')}+encodeURIComponent("
                          f"{json.dumps(destination)}+location.hash)+{json.dumps('; Max-Age=300' + self.COOKIE_FLAGS)};"
                          ).replace("<", "\\u003c")
-                self.reply(200, cookies=(
-                    f"{RETURN_COOKIE}={quote(destination, safe='')}; Max-Age=300{self.COOKIE_FLAGS}",
-                    f"{TRIP_COOKIE}={'2' if trips == '1' else '1'}; Max-Age=60{self.COOKIE_FLAGS}"),
-                    html=('<!doctype html><meta charset="utf-8"><meta name="color-scheme" content="light dark">'
-                          f'<script>{carry}location.replace("/oauth/osai")</script>'
-                          '<noscript><meta http-equiv="refresh" content="0;url=/oauth/osai"></noscript>'))
+                self.reply(200, cookies=remembered, html=(
+                    '<!doctype html><meta charset="utf-8"><meta name="color-scheme" content="light dark">'
+                    f'<script>{carry}location.replace("/oauth/osai")</script>'
+                    '<noscript><meta http-equiv="refresh" content="0;url=/oauth/osai"></noscript>'))
             elif target.path == "/auth/osai/authorize":
                 params = parameters(target.query, ("response_type", "client_id", "redirect_uri", "state"),
                                     ("code_challenge", "code_challenge_method", "scope", "prompt"))

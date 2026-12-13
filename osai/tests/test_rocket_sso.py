@@ -148,15 +148,19 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual((status, shared.netloc, shared.path), (302, "auth.osaid.io", "/sso/signin"))
         login = parse_qs(shared.query)["return"][0]
         self.assertEqual(parse_qs(urlsplit(login).query)["return"][0], page)
-        status, headers, body = fetch(f"{self.base}/auth/osai/login?" + urlencode({"return": page + "<"}))
+        status, headers, _ = fetch(f"{self.base}/auth/osai/login?" + urlencode({"return": page}))
+        self.assertEqual((status, headers["Location"]), (302, "/oauth/osai"))
+        self.assertTrue(headers["Set-Cookie"].startswith("osai_return=https%3A%2F%2Fchat.osaid.io%2Fchannel"))
+        # A refused page load: a fragment only the browser holds joins the remembered page.
+        status, headers, body = fetch(f"{self.base}/auth/osai/login?"
+                                      + urlencode({"return": page + "<", "fragment": "browser"}))
         body = body.decode()
         self.assertEqual(status, 200)
+        self.assertIn("location.hash", body)
         self.assertIn('location.replace("/oauth/osai")', body)
-        self.assertIn("location.hash", body)  # the fragment only the browser holds joins the remembered page
         self.assertNotIn("<\"", body)
-        self.assertTrue(headers["Set-Cookie"].startswith("osai_return=https%3A%2F%2Fchat.osaid.io%2Fchannel"))
-        body = fetch(f"{self.base}/auth/osai/login?" + urlencode({"return": page + "#m1"}))[2].decode()
-        self.assertNotIn("location.hash", body)
+        status = fetch(f"{self.base}/auth/osai/login?" + urlencode({"return": page + "#m1", "fragment": "browser"}))[0]
+        self.assertEqual(status, 302)
         third = fetch(f"{self.base}/auth/osai/login?" + urlencode({"return": page}), headers={"Cookie": "osai_trip=2"})
         self.assertEqual(third[0], 403)
         for bad in ("https://evil.example/", "https://forum.osaid.io/", ORIGIN + "\\x", "https://u@chat.osaid.io/"):
@@ -165,7 +169,7 @@ class AdapterTest(unittest.TestCase):
     def test_gate_needs_the_trip_grant_and_refuses_earlier_rocket_sessions(self):
         status, headers = self.gate(navigate=True)
         self.assertEqual(status, 401)
-        self.assertEqual(headers["X-OSAI-Location"], "/auth/osai/login?" + urlencode({"return": ORIGIN + "/channel/general"}))
+        self.assertEqual(headers["X-OSAI-Location"], "/auth/osai/login?" + urlencode({"return": ORIGIN + "/channel/general", "fragment": "browser"}))
         self.assertNotIn("X-OSAI-Location", self.gate()[1])
         query = urlencode({"response_type": "code", "client_id": "rc-client", "redirect_uri": ORIGIN + "/_oauth/osai",
                            "state": "s2", "code_challenge": "c" * 43, "code_challenge_method": "S256"})
