@@ -51,7 +51,74 @@ const startupStages = new Map([
   [29, "proxy-exit"], [30, "adapter-exit"],
 ]);
 
+// The one workspace stays warm: a running container stops 15 minutes after its Durable Object goes inactive, and
+// the object's own alarm wakes it every 10 minutes while the workspace runs in the mode and release this Worker
+// serves. The private bootstrap is never renewed. OSAI_ROCKET_MAINTENANCE=1 holds it (README "Maintenance hold").
+const inactivityTimeout = 15 * 60 * 1000;
+const renewEvery = 10 * 60 * 1000;
+// Change whenever the container image changes (Rocket.Chat, the osai/ layer or the Dockerfile).
+const imageRelease = "rocket-8.9.2+osai-guest.1";
+
+function modeOf(env) {
+  if (env.OSAI_ROCKET_GUEST_ONLY === "true") return "guest";
+  return env.OSAI_ROCKET_BOOTSTRAP_TOKEN !== undefined ? "bootstrap" : "members";
+}
+
+const runAs = env => `${modeOf(env)} ${imageRelease}`;
+
+function held(state, why) {
+  return new Response(why, {
+    status: 503,
+    headers: { "Cache-Control": "no-store", "Retry-After": "30", ...(state ? { "X-OSAI-Container": state } : {}) },
+  });
+}
+
 export class Rocket extends DurableObject {
+  inflight = 0;
+  signalled = false;
+  stopFailed = false;
+
+  // The mode and release the running workspace was started as (only this object writes it; read once per object).
+  async started() {
+    if (!("startedAs" in this)) this.startedAs = await this.ctx.storage.get("started");
+    return this.startedAs;
+  }
+
+  // Maintenance: admit nothing, start nothing, renew nothing; once this object's admitted requests have their
+  // response headers, ask the workspace once to exit (SIGTERM: the launcher stops its children). Never killed or
+  // destroyed.
+  hold() {
+    this.stopping ??= (async () => {
+      try {
+        this.stopFailed = false;
+        await this.ctx.storage.deleteAlarm();
+        while (this.inflight > 0) await scheduler.wait(100);
+        const container = this.ctx.container;
+        if (this.signalled || !container.running) return;
+        container.signal(15);
+        this.signalled = true;
+        console.log("Rocket.Chat workspace asked to exit (SIGTERM)");
+      } catch (error) {
+        this.stopFailed = true;
+        console.error("Rocket.Chat hold could not signal the workspace", String(error));
+      }
+    })().finally(() => { this.stopping = undefined; });
+    return this.stopping;
+  }
+
+  // Renewal only, never a path that can start a container: a stopped workspace (idle, exit, hold) is started, with
+  // its renewal, by the next request. Cloudflare drops the inactivity timeout when the object restarts, so each
+  // alarm sets it again.
+  async alarm() {
+    if (this.env.OSAI_ROCKET_MAINTENANCE === "1") return this.hold();
+    const container = this.ctx.container;
+    if (!container.running) return;
+    if (modeOf(this.env) === "bootstrap" || (await this.started()) !== runAs(this.env)) return;
+    if (!container.running) return;
+    await container.setInactivityTimeout(inactivityTimeout);
+    await this.ctx.storage.setAlarm(Date.now() + renewEvery);
+  }
+
   async ready() {
     const container = this.ctx.container;
     const startup = { stage: "runtime-config", exited: false };
@@ -74,6 +141,11 @@ export class Rocket extends DurableObject {
         env.OSAI_ROCKET_PRIVATE_BOOTSTRAP = "true";
       }
       startup.stage = "container-launch";
+      // Recorded before the start (the object's output waits for the write); renewal begins with the workspace.
+      this.startedAs = runAs(this.env);
+      void this.ctx.storage.put("started", this.startedAs);
+      if (modeOf(this.env) !== "bootstrap") void this.ctx.storage.setAlarm(Date.now() + renewEvery);
+      this.signalled = false;
       container.start({ image: container.images.base, instance: "standard-1", env, enableInternet: true });
     }
     startup.stage = "readiness-timeout";
@@ -81,7 +153,7 @@ export class Rocket extends DurableObject {
       () => { startup.exited = true; startup.stage = "container-exit"; },
       error => { startup.exited = true; startup.stage = startupStages.get(error?.exitCode) ?? "container-exit"; },
     );
-    await container.setInactivityTimeout(15 * 60 * 1000);
+    await container.setInactivityTimeout(inactivityTimeout);
     const edge = container.getTcpPort(port);
     for (let attempt = 0; attempt < 110; attempt++) {
       if (startup.exited) break;
@@ -98,6 +170,19 @@ export class Rocket extends DurableObject {
   }
 
   async fetch(request) {
+    const container = this.ctx.container;
+    if (this.env.OSAI_ROCKET_MAINTENANCE === "1") {
+      const state = container.running ? (this.stopFailed ? "stop-failed" : "running") : "stopped";
+      void this.hold(); // also clears a leftover renewal alarm when already stopped
+      return held(state, "Rocket.Chat is paused for maintenance");
+    }
+    // A workspace started in another mode or release (or before they were recorded) is neither served nor renewed:
+    // it needs a hold first, so a private bootstrap or an older image never carries over.
+    if (container.running && !this.starting && (await this.started()) !== runAs(this.env)) {
+      console.error("Rocket.Chat mismatch: hold required", { started: this.startedAs ?? null, worker: runAs(this.env) });
+      return held(null, "Rocket.Chat is unavailable");
+    }
+    this.inflight++; // admitted: a hold signals only once these have their response headers
     try {
       if (!this.ctx.container.running || this.starting) {
         this.starting ??= this.ready().finally(() => { this.starting = undefined; });
@@ -117,6 +202,8 @@ export class Rocket extends DurableObject {
           "X-OSAI-Rocket-Startup": this.startup?.stage ?? "proxy-request",
         },
       });
+    } finally {
+      this.inflight--;
     }
   }
 }

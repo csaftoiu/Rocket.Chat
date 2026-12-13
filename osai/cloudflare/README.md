@@ -204,3 +204,43 @@ Before re-enabling identity, verify the approved provisioning path, install
 the dedicated identity bindings, and stop the old container. Set
 `OSAI_ROCKET_GUEST_ONLY=false` and start the replacement privately for
 acceptance before opening its broader routes.
+
+## Warm workspace and maintenance hold
+
+One workspace stays warm. A running container stops 15 minutes after its
+Durable Object goes inactive. When the object starts the container, it records
+the Worker's mode (`guest`, `members` or `bootstrap`) and `imageRelease` in
+its storage, and sets a native alarm for 10 minutes later. Each alarm renews the
+inactivity timeout and sets the next alarm, but only while the container runs,
+no hold is set, and the recorded mode and release are the Worker's own. The
+alarm never starts a container; a stopped workspace starts on the next request.
+The private bootstrap is never renewed: it ends by the hold or 15 minutes after
+its last request. Change `imageRelease` in `worker.js` whenever the image
+changes.
+
+A running container whose recorded mode or release differs from the Worker's
+(including one started before they were recorded) is neither served nor
+renewed: requests get a 503 and the Worker logs `Rocket.Chat mismatch: hold
+required`. A private bootstrap or an older image therefore never carries over
+into another mode.
+
+Hold (private setup, release and rollback): deploy the Worker with
+`--var OSAI_ROCKET_MAINTENANCE:1`. Every request that reaches the Durable Object
+gets a 503 with `Cache-Control: no-store`, `Retry-After: 30` and
+`X-OSAI-Container: running|stopped|stop-failed`. The object starts nothing and
+deletes its renewal alarm. It waits until its own admitted requests have their
+response headers, then sends one graceful SIGTERM, shared by concurrent requests
+and never repeated; the launcher stops its children (SIGKILL only after 8
+seconds). A failure to signal is logged, reported as `stop-failed` and retried
+by the next request; nothing is destroyed or killed by the Worker. Trigger the
+hold with `GET https://chat.osaid.io/public/` (guest-only; any request that the
+Worker admits to the Durable Object works) and repeat until the header says
+`stopped`, then confirm that the Rocket Mongo user holds zero sessions, twice.
+Release the hold by deploying the intended Worker without the variable; the next
+request starts the container and records its mode and release.
+
+The first deploy of this Worker over a container that is already running is the
+hold itself: deploy it with the maintenance variable, wait for `stopped`, then
+deploy without it. Roll back the same way: hold until `stopped`, then deploy the
+earlier Worker. A Worker without this hold ignores the record and would adopt
+whatever container is running.
