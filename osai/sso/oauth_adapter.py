@@ -41,6 +41,30 @@ RETURN_KEY = "osai.return"
 REFUSED_PATH = re.compile(
     r"^\/(?:auth|oauth|_oauth|api|sockjs|websocket|__meteor__|file-upload|avatar|public)(?:[/?#]|$)", re.I)
 REFUSED_PARAMETER = re.compile(r"^(?:loginCode|loginClient|resumeToken|rc_token|rc_uid)$", re.I)
+# One native OAuth trip per browser at a time: Rocket.Chat keeps a single pending OAuth state in its session cookie, so
+# a second tab's trip would void the first one's callback. localStorage osai.trip holds only a timestamp: "<ms>" while
+# a trip runs (claimed under a Web Lock where available, so two tabs cannot both claim it; the claiming tab keeps its
+# own copy in sessionStorage, so its Mattermost continuation is the same trip), "done:<ms>" once a tab
+# landed signed in (session.js). A tab finding a trip under way waits, at most ONE_TRIP_WAIT_MS, with a visible
+# status: if the other trip lands, it opens its own page (the gate and session.js decide who is signed in, never
+# this key); if it fails or is abandoned, it runs its own trip. Without storage it runs its own trip at once.
+ONE_TRIP_WAIT_MS = 12000
+ONE_TRIP = (
+    '(function(){var K="osai.trip",B=%d,t0=Date.now();'
+    'function go(){location.replace("/oauth/osai")}'
+    'function decide(){var v=localStorage.getItem(K)||"",d=v.indexOf("done:")===0,at=+(d?v.slice(5):v)||0,n=Date.now(),'
+    'mine=sessionStorage.getItem(K);if(d&&at>=t0)return"joined";'
+    'if(!d&&at>0&&String(at)!==mine&&n>=at&&B>n-at&&B>n-t0)return"busy";'
+    'localStorage.setItem(K,String(n));sessionStorage.setItem(K,String(n));return"claimed"}'
+    'function back(){var to="/home";try{var v=sessionStorage.getItem("osai.return");sessionStorage.removeItem("osai.return");'
+    'var b=JSON.parse(v),n=Date.now();if(b&&typeof b.to=="string"&&b.to.indexOf(location.origin+"/")===0'
+    '&&300000>=n-b.at&&n>=b.at)to=b.to}catch(e){}location.replace(to)}'
+    'function show(){document.getElementById("osai-wait").hidden=false}'
+    'function step(){var p;try{p=navigator.locks?navigator.locks.request(K,decide):Promise.resolve(decide())}'
+    'catch(e){p=Promise.reject(e)}'
+    'p.then(null,function(){return"claimed"}).then(function(r){if(r==="claimed")go();else if(r==="joined")back();'
+    'else{show();setTimeout(step,250)}})}'
+    'step()})()' % ONE_TRIP_WAIT_MS)
 TRIP_COOKIE = "osai_trip"
 PENDING_COOKIE = "__Host-osai_pending"
 GATE_COOKIE = "__Host-osai_gate"
@@ -361,7 +385,8 @@ class Handler(BaseHTTPRequestHandler):
                         f'<a href="{retry.replace("&", "&amp;")}">Sign in again</a></p>'))
                     return
                 counted = (f"{TRIP_COOKIE}={'2' if trips == '1' else '1'}; Max-Age=60{self.COOKIE_FLAGS}",)
-                # Every trip passes this page (nothing painted). A refused page load may carry a fragment only the
+                # Every trip passes this page (the site background only, plus a status line while another tab's trip
+                # finishes, ONE_TRIP). A refused page load may carry a fragment only the
                 # browser holds, which Rocket.Chat's own login drops: it joins the remembered page here. A new trip
                 # first drops any earlier page (so a failed write leaves none), then stores only a safe one.
                 remember = ""
@@ -376,11 +401,14 @@ class Handler(BaseHTTPRequestHandler):
                         store = (rf"var to={page};if(2048>=to.length&&!/[\s\\\u0000-\u001f\u007f]/.test(to))"
                                  f"sessionStorage.setItem(k,JSON.stringify({{to:to,at:Date.now()}}))")
                     remember = f"try{{var k={json.dumps(RETURN_KEY)};sessionStorage.removeItem(k);{store}}}catch(e){{}}"
-                carry = (remember + 'location.replace("/oauth/osai")').replace("<", "\\u003c")
+                carry = (remember + ONE_TRIP).replace("<", "\\u003c")
                 self.reply(200, cookies=counted, html=(
-                    '<!doctype html><meta charset="utf-8"><meta name="color-scheme" content="light dark">'
-                    f'<script>{carry}</script>'
-                    '<noscript><meta http-equiv="refresh" content="0;url=/oauth/osai"></noscript>'))
+                    '<!doctype html><meta charset="utf-8"><meta name="color-scheme" content="light">'
+                    '<title>Signing in</title><noscript><meta http-equiv="refresh" content="0;url=/oauth/osai"></noscript>'
+                    '<style>body{margin:0;background:#fbf8f1;color:#0a1730;font:600 .875rem/1.55 "Public Sans",system-ui,'
+                    'sans-serif}p{margin:0;padding:12px clamp(1.1rem,0.6rem + 2.4vw,2.5rem)}</style>'
+                    '<body><p id="osai-wait" role="status" hidden>Finishing your sign-in in another tab…</p>'
+                    f'<script>{carry}</script>'))
             elif target.path == "/auth/osai/authorize":
                 params = parameters(target.query, ("response_type", "client_id", "redirect_uri", "state"),
                                     ("code_challenge", "code_challenge_method", "scope", "prompt"))

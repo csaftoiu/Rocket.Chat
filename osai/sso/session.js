@@ -85,6 +85,11 @@
           if (landing && meteor()?.userId?.()) {
             // Finish this tab's sign-in trip on the exact page it started from (once; cleared before it is read).
             landing = false;
+            try {
+              localStorage.setItem('osai.trip', `done:${Date.now()}`); // a tab waiting on this trip opens its own page
+            } catch {
+              // no storage: waiting tabs run their own trip when their wait ends
+            }
             let back;
             try {
               const saved = sessionStorage.getItem('osai.return');

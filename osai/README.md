@@ -137,6 +137,13 @@ their own page. After sign-in the page script, only in the document Rocket.Chat'
 removes it and moves to that page inside the app (Rocket.Chat's router), without a second page load; anything
 missing, stale or unsafe stays on `/home`.
 
+One sign-in trip runs per browser at a time: stock Rocket.Chat keeps a single pending OAuth state per browser, so a
+second tab's trip would send the first tab's callback to `/login`. The login page claims the trip in localStorage
+`osai.trip` (a timestamp only, under a Web Lock where the browser has one). Another tab arriving meanwhile shows
+"Finishing your sign-in in another tab…" and, once the first tab lands signed in, opens its own page without a trip of
+its own (the gate and the page script still decide who is signed in). If the first trip fails or is abandoned, it runs
+its own trip after at most 12 seconds; without storage it runs its own trip at once.
+
 ## Provider gate (Cloudflare deployment)
 
 In the hosted deployment (`cloudflare/`) nginx asks the adapter (`auth_request /auth/osai/gate`) before every

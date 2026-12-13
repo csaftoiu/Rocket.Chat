@@ -155,13 +155,15 @@ class AdapterTest(unittest.TestCase):
         self.assertIn('<script>try{var k="osai.return";sessionStorage.removeItem(k);var to="' + page + '";'
                       r'if(2048>=to.length&&!/[\s\\\u0000-\u001f\u007f]/.test(to))'
                       'sessionStorage.setItem(k,JSON.stringify({to:to,at:Date.now()}))}catch(e){}'
-                      'location.replace("/oauth/osai")</script>', body)
+                      + oauth_adapter.ONE_TRIP + '</script>', body)
+        self.assertNotIn("<", oauth_adapter.ONE_TRIP)  # escaped as \u003c, which would break the script
+        self.assertIn('<p id="osai-wait" role="status" hidden>', body)
         # A sign-in, API or reader page, or one carrying a credential, is never stored: only the earlier one is dropped.
         for sensitive in ("/api/v1/me", "/public/general", "/AUTH/osai/signout", "/./auth/x", "/%2e/api",
                           "/home?loginCode=a", "/channel/a?x=1&RC_Token=t", "/channel/a?rc%5Fuid=u"):
             body = fetch(f"{self.base}/auth/osai/login?" + urlencode({"return": ORIGIN + sensitive}))[2].decode()
-            self.assertIn('try{var k="osai.return";sessionStorage.removeItem(k);}catch(e){}location.replace', body)
-            self.assertNotIn("setItem", body)
+            self.assertIn('try{var k="osai.return";sessionStorage.removeItem(k);}catch(e){}(function(){', body)
+            self.assertNotIn("sessionStorage.setItem(k,", body)
         # The same patterns as session.js, which refuses them again at the landing.
         script = (Path(__file__).parents[1] / "sso" / "session.js").read_text()
         for pattern in (oauth_adapter.REFUSED_PATH, oauth_adapter.REFUSED_PARAMETER):
@@ -177,8 +179,8 @@ class AdapterTest(unittest.TestCase):
         login = parse_qs(urlsplit(headers["Location"]).query)["return"][0]
         self.assertEqual(login, ORIGIN + "/auth/osai/login?continue=1")
         body = fetch(f"{self.base}/auth/osai/login?continue=1")[2].decode()
-        self.assertNotIn("sessionStorage", body)
-        self.assertIn('location.replace("/oauth/osai")', body)
+        self.assertNotIn('var k="osai.return"', body)
+        self.assertIn(oauth_adapter.ONE_TRIP, body)
         third = fetch(f"{self.base}/auth/osai/login?" + urlencode({"return": page}), headers={"Cookie": "osai_trip=2"})
         self.assertEqual(third[0], 403)
         again = fetch(f"{self.base}/auth/osai/login?continue=1", headers={"Cookie": "osai_trip=2"})[2].decode()
