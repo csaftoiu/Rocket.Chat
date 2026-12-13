@@ -50,11 +50,7 @@ def mongo_tls_uri(uri, ca_path, client_path):
 
 def configure_mongo_tls(directory):
     uris = required(" ".join(MONGO_CLIENTS))
-    ca_and_clients = [MONGO_CA, *MONGO_CLIENTS.values()]
-    if not any(key in os.environ for key in ca_and_clients):
-        return uris
-
-    pems = required(" ".join(ca_and_clients))
+    pems = required(" ".join([MONGO_CA, *MONGO_CLIENTS.values()]))
     ca = directory / "ca.pem"
     ca.write_text(pems[MONGO_CA])
     ca.chmod(0o600)

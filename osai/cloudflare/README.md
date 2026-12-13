@@ -31,7 +31,7 @@ advertised member and change-stream delivery from the actual Container.
 | `OSAI_UPLOAD_ACCESS_KEY`, `OSAI_UPLOAD_SECRET_KEY` | Rocket object read/write credentials |
 | `OSAI_READER_UPLOAD_ACCESS_KEY`, `OSAI_READER_UPLOAD_SECRET_KEY` | Separate read-only object credentials |
 
-For a mutually authenticated Mongo endpoint, supply all four Worker secrets
+The hosted Mongo endpoint requires mutual TLS. Supply all four Worker secrets
 `OSAI_MONGO_TLS_CA_PEM`, `OSAI_ROCKET_MONGO_TLS_CLIENT_PEM`,
 `OSAI_ADAPTER_MONGO_TLS_CLIENT_PEM`, and `OSAI_READER_MONGO_TLS_CLIENT_PEM`.
 Use a separate combined client certificate and private key per DB user.
@@ -39,9 +39,8 @@ Keep SCRAM, `authSource`, and `replicaSet` in the three protected Mongo URLs.
 The launcher adds the CA and client certificate paths in its private ephemeral
 directory and requires hostname verification. Omit TLS file paths, insecure
 TLS flags and any setting that disables TLS from the Mongo URLs. Each advertised
-replica member must be reachable and match its server certificate. The binding
-set is optional for deployments using ordinary verified TLS and fails closed
-if partially supplied.
+replica member must be reachable and match its server certificate. Missing or invalid TLS bindings stop the hosted
+container from starting.
 
 Stock Rocket proxies protected uploads. The signed-out reader opens an object
 only after it verifies that the attachment belongs to the requested visible

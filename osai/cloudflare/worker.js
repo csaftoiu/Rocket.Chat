@@ -9,9 +9,6 @@ const required = [
   "OSAI_UPLOAD_BUCKET", "OSAI_UPLOAD_ENDPOINT", "OSAI_UPLOAD_REGION",
   "OSAI_UPLOAD_ACCESS_KEY", "OSAI_UPLOAD_SECRET_KEY",
   "OSAI_READER_UPLOAD_ACCESS_KEY", "OSAI_READER_UPLOAD_SECRET_KEY",
-];
-
-const mongoTlsBindings = [
   "OSAI_MONGO_TLS_CA_PEM", "OSAI_ROCKET_MONGO_TLS_CLIENT_PEM",
   "OSAI_ADAPTER_MONGO_TLS_CLIENT_PEM", "OSAI_READER_MONGO_TLS_CLIENT_PEM",
 ];
@@ -44,13 +41,6 @@ export class Rocket extends DurableObject {
         const value = this.env[key];
         if (typeof value !== "string" || !value) throw new Error("Missing Rocket service binding");
         env[key] = value;
-      }
-      if (mongoTlsBindings.some(key => this.env[key] !== undefined)) {
-        for (const key of mongoTlsBindings) {
-          const value = this.env[key];
-          if (typeof value !== "string" || !value) throw new Error("Missing Mongo TLS binding");
-          env[key] = value;
-        }
       }
       if (this.env.OSAI_ROCKET_BOOTSTRAP_TOKEN !== undefined) {
         for (const key of ["ADMIN_USERNAME", "ADMIN_NAME", "ADMIN_PASS"]) {
