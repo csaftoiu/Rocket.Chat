@@ -186,7 +186,7 @@ class Adapter(ThreadingHTTPServer):
             if len(self.gates) >= 65536:
                 raise ValueError("Too many Rocket.Chat gates")
             self.gates[key] = Gate(grant, subject, earlier)
-        return key
+        return key, subject
 
     def gate(self, key):
         with self.lock:
@@ -268,18 +268,21 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(204)
         gate = server.gate(jar.get(GATE_COOKIE))
         if gate is None and jar.get(PENDING_COOKIE):
-            key = server.open_gate(unquote(jar[PENDING_COOKIE]))
-            if key:
+            opened = server.open_gate(unquote(jar[PENDING_COOKIE]))
+            if opened:
+                key, subject = opened
                 # The landing of a sign-in trip. Expiring Rocket.Chat's session cookies (local storage is untouched)
                 # lets the page load and redeem the trip's login; the earlier token stays refused under this gate.
                 expired = "=; Max-Age=0; Path=/"
                 return self.reply(204, headers=(
+                    ("X-OSAI-User", subject),
                     ("X-OSAI-Cookie-1", f"{GATE_COOKIE}={key}; HttpOnly{self.COOKIE_FLAGS}"),
                     ("X-OSAI-Cookie-2", "rc_uid" + expired), ("X-OSAI-Cookie-3", "rc_token" + expired)))
         if gate is not None and digest(jar.get("rc_token")) in gate.earlier:
             gate = None  # a Rocket.Chat session from before this provider login
         if gate is not None:
-            return self.reply(204)
+            # nginx passes it to Rocket.Chat as X-OSAI-Provider-User: the only provider user the request may act as.
+            return self.reply(204, headers=(("X-OSAI-User", gate.mm_user_id),))
         location = ()
         if self.headers.get("X-OSAI-Navigate") == "navigate" and self.headers.get("X-OSAI-Method") == "GET":
             target = server.origin + self.headers.get("X-OSAI-URI", "/")

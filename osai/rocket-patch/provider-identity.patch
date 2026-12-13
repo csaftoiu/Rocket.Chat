@@ -1,0 +1,212 @@
+diff --git a/apps/meteor/server/api/ApiClass.ts b/apps/meteor/server/api/ApiClass.ts
+index bf52506..e0b2b8e 100644
+--- a/apps/meteor/server/api/ApiClass.ts
++++ b/apps/meteor/server/api/ApiClass.ts
+@@ -42,6 +42,7 @@ import type {
+ } from './definition';
+ import { getUserInfo } from './lib/getUserInfo';
+ import { parseJsonQuery } from './lib/parseJsonQuery';
++import { providerUserMatches } from '../lib/osai/providerIdentity';
+ import type { APIActionContext } from './router';
+ import { RocketChatAPIRouter } from './router';
+ import { isObject } from '../../lib/utils/isObject';
+@@ -983,7 +984,7 @@ export class APIClass<TBasePath extends string = '', TOperations extends Record<
+ 		const userToken = routeContext.request.headers.get('x-auth-token');
+ 
+ 		if (userId && userToken) {
+-			return Users.findOne(
++			const user = await Users.findOne(
+ 				{
+ 					'services.resume.loginTokens.hashedToken': Accounts._hashLoginToken(userToken),
+ 					'_id': userId,
+@@ -992,13 +993,14 @@ export class APIClass<TBasePath extends string = '', TOperations extends Record<
+ 					projection: getDefaultUserFields(),
+ 				},
+ 			);
++			return user && (await providerUserMatches(user._id, routeContext.request.headers)) ? user : null;
+ 		}
+ 
+ 		for (const method of this.authMethods) {
+ 			const user = await method(routeContext);
+ 
+ 			if (user) {
+-				return user;
++				return (await providerUserMatches(user._id, routeContext.request.headers)) ? user : null;
+ 			}
+ 		}
+ 
+diff --git a/apps/meteor/server/api/v1/middlewares/authentication.ts b/apps/meteor/server/api/v1/middlewares/authentication.ts
+index b74ad1d..1199ffa 100644
+--- a/apps/meteor/server/api/v1/middlewares/authentication.ts
++++ b/apps/meteor/server/api/v1/middlewares/authentication.ts
+@@ -4,6 +4,7 @@ import { Users } from '@rocket.chat/models';
+ import type { Request, Response, NextFunction } from 'express';
+ 
+ import { oAuth2ServerAuth } from '../../../lib/auth/oauth2-server/oauth2-server';
++import { providerUserMatches } from '../../../lib/osai/providerIdentity';
+ 
+ type AuthenticationMiddlewareConfig = {
+ 	rejectUnauthorized?: boolean;
+@@ -34,6 +35,10 @@ export function authenticationMiddleware(
+ 			req.user = await oAuth2ServerAuth({ authorization, accessToken });
+ 		}
+ 
++		if (req.user && !(await providerUserMatches(req.user._id, req.headers))) {
++			req.user = undefined;
++		}
++
+ 		if (config.rejectUnauthorized && !req.user) {
+ 			res.status(401).send('Unauthorized');
+ 			return;
+diff --git a/apps/meteor/server/lib/auth/startup.ts b/apps/meteor/server/lib/auth/startup.ts
+index b978469..a58a351 100644
+--- a/apps/meteor/server/lib/auth/startup.ts
++++ b/apps/meteor/server/lib/auth/startup.ts
+@@ -21,6 +21,7 @@ import { beforeCreateUserCallback } from '../callbacks/beforeCreateUserCallback'
+ import { getClientAddress } from '../getClientAddress';
+ import { getMaxLoginTokens } from '../getMaxLoginTokens';
+ import { i18n } from '../i18n';
++import { providerUserMatches } from '../osai/providerIdentity';
+ import * as Mailer from '../notifications/email/api';
+ import { notifyOnSettingChangedById } from '../notifyListener';
+ import { addUserRolesAsync } from '../roles/addUserRoles';
+@@ -468,6 +469,12 @@ const validateLoginAttemptAsync = async function (raw: unknown): Promise<boolean
+ 		});
+ 	}
+ 
++	if (!(await providerUserMatches(login.user._id, login.connection.httpHeaders))) {
++		throw new Meteor.Error('error-osai-provider-user', 'Signed in with another account', {
++			function: 'Accounts.validateLoginAttempt',
++		});
++	}
++
+ 	if (login.user.type === 'visitor') {
+ 		return true;
+ 	}
+diff --git a/apps/meteor/server/lib/media/file-upload/lib/FileUpload.ts b/apps/meteor/server/lib/media/file-upload/lib/FileUpload.ts
+index cd04712..90103e3 100644
+--- a/apps/meteor/server/lib/media/file-upload/lib/FileUpload.ts
++++ b/apps/meteor/server/lib/media/file-upload/lib/FileUpload.ts
+@@ -34,6 +34,7 @@ import { ufsComplete } from '../../../../ufs/ufs-methods';
+ import type { Store, StoreOptions } from '../../../../ufs/ufs-store';
+ import { canAccessRoomAsync, canAccessRoomIdAsync } from '../../../authorization/canAccessRoom';
+ import { i18n } from '../../../i18n';
++import { providerUserMatches } from '../../../osai/providerIdentity';
+ import { SystemLogger } from '../../../logger/system';
+ import { roomCoordinator } from '../../../rooms/roomCoordinator';
+ import { validateAndDecodeJWT, generateJWT } from '../../../utils/lib/JWTHelper';
+@@ -483,7 +484,7 @@ export const FileUpload = {
+ 		}
+ 
+ 		const user = await Users.findOneByIdAndLoginToken(uid, hashLoginToken(authToken), { projection: { _id: 1 } });
+-		return user?._id;
++		return user && (await providerUserMatches(user._id, headers)) ? user._id : undefined;
+ 	},
+ 
+ 	async requestCanAccessFiles({ headers = {}, url }: http.IncomingMessage, file?: IUpload) {
+@@ -547,7 +548,7 @@ export const FileUpload = {
+ 
+ 		const user = uid && authToken && (await Users.findOneByIdAndLoginToken(uid, hashLoginToken(authToken), { projection: { _id: 1 } }));
+ 
+-		if (!user) {
++		if (!user || !(await providerUserMatches(user._id, headers))) {
+ 			return false;
+ 		}
+ 
+diff --git a/apps/meteor/server/lib/osai/providerIdentity.ts b/apps/meteor/server/lib/osai/providerIdentity.ts
+new file mode 100644
+index 0000000..d4bc9e9
+--- /dev/null
++++ b/apps/meteor/server/lib/osai/providerIdentity.ts
+@@ -0,0 +1,26 @@
++import type { IUser } from '@rocket.chat/core-typings';
++import { Users } from '@rocket.chat/models';
++
++// OSAI Defense: with OSAI_PROVIDER_IDENTITY=required, a Rocket.Chat login or login token is accepted only on a
++// request for which the reverse proxy vouches for the same provider user. The proxy sets X-OSAI-Provider-User from
++// its own provider sign-in and always overwrites any client value. Without the variable, behaviour is stock.
++const header = 'x-osai-provider-user';
++
++type RequestHeaders = Headers | Record<string, string | string[] | undefined> | undefined;
++
++export const providerIdentityRequired = (): boolean => process.env.OSAI_PROVIDER_IDENTITY === 'required';
++
++const vouchedUser = (headers: RequestHeaders): string | undefined => {
++	const value = headers instanceof Headers ? headers.get(header) : headers?.[header];
++	return typeof value === 'string' && value ? value : undefined;
++};
++
++// Whether the user signed in with the provider account the request is vouched for (services.osai.id is the
++// provider's immutable user id, written by Rocket.Chat's stock custom OAuth login).
++export const providerUserMatches = async (userId: IUser['_id'] | undefined, headers: RequestHeaders): Promise<boolean> => {
++	if (!providerIdentityRequired()) {
++		return true;
++	}
++	const vouched = vouchedUser(headers);
++	return Boolean(userId && vouched && (await Users.findOne({ '_id': userId, 'services.osai.id': vouched }, { projection: { _id: 1 } })));
++};
+diff --git a/apps/meteor/server/oauth2-server/oauth.ts b/apps/meteor/server/oauth2-server/oauth.ts
+index 45886a2..f4ce07c 100644
+--- a/apps/meteor/server/oauth2-server/oauth.ts
++++ b/apps/meteor/server/oauth2-server/oauth.ts
+@@ -6,6 +6,7 @@ import { Accounts } from 'meteor/accounts-base';
+ 
+ import type { ModelConfig } from './model';
+ import { Model } from './model';
++import { providerUserMatches } from '../lib/osai/providerIdentity';
+ 
+ export class OAuth2Server {
+ 	public app: Express;
+@@ -155,7 +156,7 @@ export class OAuth2Server {
+ 				{ projection: { _id: 1 } },
+ 			);
+ 
+-			if (user == null) {
++			if (user == null || !(await providerUserMatches(user._id, req.headers))) {
+ 				return res.status(401).send('Invalid token');
+ 			}
+ 
+diff --git a/apps/meteor/server/routes/avatar/utils.ts b/apps/meteor/server/routes/avatar/utils.ts
+index d4509e4..f46092a 100644
+--- a/apps/meteor/server/routes/avatar/utils.ts
++++ b/apps/meteor/server/routes/avatar/utils.ts
+@@ -10,6 +10,7 @@ import sharp from 'sharp';
+ import { throttle } from 'underscore';
+ 
+ import { FileUpload } from '../../lib/media/file-upload';
++import { providerUserMatches } from '../../lib/osai/providerIdentity';
+ import { getAvatarColor } from '../../lib/utils/lib/getAvatarColor';
+ import { settings } from '../../settings';
+ 
+@@ -103,7 +104,7 @@ async function isUserAuthenticated({ headers, query }: Pick<IIncomingMessage, 'h
+ 
+ 	const userFound = await Users.findOneByIdAndLoginToken(rc_uid, hashLoginToken(rc_token), { projection: { _id: 1 } }); // TODO memoize find
+ 
+-	return !!userFound;
++	return !!userFound && providerUserMatches(userFound._id, headers);
+ }
+ 
+ const warnUnauthenticatedAccess = throttle(() => {
+diff --git a/apps/meteor/server/routes/userDataDownload.ts b/apps/meteor/server/routes/userDataDownload.ts
+index cc4c02d..3773e80 100644
+--- a/apps/meteor/server/routes/userDataDownload.ts
++++ b/apps/meteor/server/routes/userDataDownload.ts
+@@ -8,6 +8,7 @@ import { WebApp } from 'meteor/webapp';
+ import { match } from 'path-to-regexp';
+ 
+ import { FileUpload } from '../lib/media/file-upload';
++import { providerUserMatches } from '../lib/osai/providerIdentity';
+ import { settings } from '../settings';
+ 
+ const cookies = new Cookies();
+@@ -22,6 +23,10 @@ const matchUID = async (uid: string | undefined, token: string | undefined, owne
+ };
+ 
+ const isRequestFromOwner = async (req: IIncomingMessage, ownerUID: IUser['_id']) => {
++	if (!(await providerUserMatches(ownerUID, req.headers))) {
++		return false;
++	}
++
+ 	if (await matchUID(req.query.rc_uid, req.query.rc_token, ownerUID)) {
+ 		return true;
+ 	}

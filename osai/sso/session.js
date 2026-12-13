@@ -65,11 +65,14 @@
     }
   }
 
-  // The shared bar: same links, order and auth slot as the other three sites.
-  const bar = document.createElement('nav');
+  // The shared bar: same links, order and auth slot as the other three sites. Behind the provider gate the edge
+  // serves it in the page itself (signed-in slot, from the first paint); otherwise it is built here.
+  const served = document.querySelector('nav.osai-bar');
+  const bar = served ?? document.createElement('nav');
   bar.className = 'osai-bar';
   bar.setAttribute('aria-label', 'OSAI Defense sites');
   function render() {
+    if (served) return;
     const anchor = ([href, label, kind]) => {
       const a = document.createElement('a');
       a.href = href;
@@ -100,7 +103,7 @@
   new ResizeObserver(() => document.documentElement.style.setProperty('--osai-bar-h', `${bar.offsetHeight}px`))
     .observe(bar);
   render();
-  document.body.prepend(bar);
+  if (!served) document.body.prepend(bar);
 
   // A lost connection that stays lost may mean the gate closed (provider sign-out, deactivation, restart): if so,
   // reload, which signs in again silently or shows the shared sign-in. Local status reads only, one probe per outage.

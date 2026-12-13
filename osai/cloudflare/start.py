@@ -149,6 +149,23 @@ def custom_scripts(public):
     }
 
 
+def site_bar(public, guest_only):
+    """The shared site bar, served inside Rocket.Chat's first HTML so it shows from the first paint; session.js
+    takes it over. Every native page passed the provider gate, so its account slot is the signed-in one."""
+    if guest_only:
+        return ""
+    sites = [(public["OSAI_WWW_URL"] + "/", "Website", ""), (public["OSAI_FORUM_URL"] + "/", "Forum &amp; Wiki", ""),
+             (public["OSAI_CHAT_URL"] + "/", "Mattermost", ""), ("/", "Rocket.Chat", ' aria-current="page"')]
+    account = [(public["OSAI_AUTH_URL"] + "/sso/account", "Account", ""),
+               ("/auth/osai/signout", "Sign out", ' data-osai="signout"')]
+    links = lambda items: "".join(f'<a href="{href}"{extra}>{label}</a>' for href, label, extra in items)
+    bar = (f'<nav class="osai-bar" aria-label="OSAI Defense sites"><div>{links(sites)}</div>'
+           f"<div>{links(account)}</div></nav>")
+    if re.search(r"['$\\]", bar):  # it goes into a single-quoted nginx string
+        raise ValueError("Unexpected character in a site origin")
+    return bar
+
+
 def start(mongo, directory):
     guest_only = os.environ.get("OSAI_ROCKET_GUEST_ONLY") == "true"
     public = {}
@@ -220,20 +237,28 @@ def start(mongo, directory):
             "OVERWRITE_SETTING_Accounts_OAuth_Custom-Osai-url": origin,
             # The adapter's gate holds a provider login for at most as long as a Rocket.Chat login token lives.
             "OVERWRITE_SETTING_Accounts_LoginExpiration": "1",
+            # The patched server (rocket-patch/) accepts a login or login token only for the provider user the
+            # gate vouches for in X-OSAI-Provider-User. Meteor's stock uws transport passes that header to logins
+            # over the WebSocket; its default SockJS transport drops it.
+            "OSAI_PROVIDER_IDENTITY": "required",
+            "DDP_TRANSPORT": "uws",
             **custom_scripts(public),
         })
     if os.environ.get("OSAI_ROCKET_PRIVATE_BOOTSTRAP") == "true":
         rocket["RC_DISABLE_STATISTICS_REPORTING"] = "true"
         if not guest_only:
             adapter["OSAI_ROCKET_PRIVATE_BOOTSTRAP"] = "true"
+            del rocket["OSAI_PROVIDER_IDENTITY"]
     for name in ("ADMIN_USERNAME", "ADMIN_NAME", "ADMIN_PASS", "NODE_EXTRA_CA_CERTS"):
         if name in os.environ:
             rocket[name] = os.environ[name]
+    edge = Path(directory) / "nginx.conf"
+    edge.write_text((BASE / "nginx.conf").read_text().replace("@OSAI_SITE_BAR@", site_bar(public, guest_only)))
     commands = [
         (["docker-entrypoint.sh", "node", "--dns-result-order=ipv4first", "main.js"], rocket, 27),
         ([sys.executable, "-u", str(BASE / "reader" / "reader.py")], reader, 28),
         (
-            ["nginx", "-e", "/dev/null", "-p", str(directory) + "/", "-c", str(BASE / "nginx.conf"), "-g", "daemon off;"],
+            ["nginx", "-e", "/dev/null", "-p", str(directory) + "/", "-c", str(edge), "-g", "daemon off;"],
             public,
             29,
         ),

@@ -1,12 +1,40 @@
 # Rocket.Chat on Cloudflare Containers
 
-This candidate runs the pinned stock Rocket.Chat 8.9.2 image with the OSAI OAuth
-adapter, public reader and an HTTP/WebSocket proxy. A single named Durable Object
-routes the workspace so the adapter can keep short-lived OAuth flows in memory.
-Rocket.Chat history, user accounts and settings live in external MongoDB. The
-adapter keeps its profile mappings and sync cursor in a separate Mongo database.
-Uploads live in a private S3-compatible bucket. Container restarts can interrupt
-an in-progress OAuth flow. Clients reconnect to the same workspace.
+This candidate runs the pinned Rocket.Chat 8.9.2 image with the OSAI OAuth
+adapter, public reader, nginx and a WebSocket connection proxy. With sign-in on,
+the server module is rebuilt from source with a small patch (below). A single
+named Durable Object routes the workspace so the adapter can keep short-lived
+OAuth flows and provider gates in memory. Rocket.Chat history, user accounts and
+settings live in external MongoDB; the adapter writes to no database. Uploads
+live in a private S3-compatible bucket. A container restart ends every gate, so
+signed-in browsers sign in again silently; it can also interrupt an in-progress
+OAuth flow.
+
+## Provider gate and identity patch
+
+nginx asks the adapter (`auth_request`) before every Rocket.Chat request except
+the OAuth start and callback, `/api/info`, `/public` and the theme files. A gate
+opens only at the end of the provider's own prompt=none login, from the grant
+Mattermost recorded for it, and lives in memory behind an HttpOnly
+`__Host-osai_gate` cookie for at most 24 hours. The adapter follows the
+provider's profile feed every 15 seconds: an ended provider login or a
+deactivated account closes its gate and, through `wsproxy/` (http-proxy), only
+that login's WebSocket connections. The gate answers with the provider user it
+vouches for; nginx forwards it as `X-OSAI-Provider-User` and drops any client
+value.
+
+Stock Rocket.Chat cannot tie its own login token to that user. `rocket-patch/`
+holds a small source patch against tag 8.9.2 (`provider-identity.patch`). With
+`OSAI_PROVIDER_IDENTITY=required`, the server accepts a login, a resumed login, a
+REST token, a file or avatar token, a data export token or an OAuth-provider
+token only when the account's `services.osai.id` equals that header. Any other
+token answers as if it were invalid. Logins over the WebSocket carry the header
+only with Meteor's stock `DDP_TRANSPORT=uws`; the default SockJS transport drops
+it. The launcher sets both variables with sign-in on and leaves the check off in
+private bootstrap. `rocket-patch/build.sh` builds the patched server module from
+the pinned source in an official Node image; the image replaces only
+`programs/server/app/app.js` (and its map) in the stock image, so native modules,
+packages and the client bundle stay stock.
 
 The Wrangler configuration has no public route or preview hostname. The adapter
 uses the exact callback `https://chat.osaid.io/_oauth/osai` and the existing
@@ -27,19 +55,19 @@ advertised member and change-stream delivery from the actual Container.
 | --- | --- |
 | `MONGO_URL` | Rocket workspace database, Rocket's application roles |
 | `OSAI_READER_MONGO_URL` | Read access to public-reader collections only |
-| `OSAI_ADAPTER_MONGO_URL` | Write access to the adapter's own database only |
-| `OSAI_ROCKET_CLIENT_ID`, `OSAI_ROCKET_CLIENT_SECRET` | Local Rocket-to-adapter OAuth pair |
-| `OSAI_SSO_CLIENT_ID`, `OSAI_SSO_CLIENT_SECRET` | Mattermost client registered for Rocket's callback |
-| `OSAI_ROCKET_SYNC_USER`, `OSAI_ROCKET_SYNC_PASSWORD` | Scoped Rocket profile-sync account, created during private bootstrap |
+| `OSAI_SSO_CLIENT_ID`, `OSAI_SSO_CLIENT_SECRET` | Mattermost client registered for Rocket's callback; it also reads the grant API and profile feed |
 | `OSAI_UPLOAD_BUCKET`, `OSAI_UPLOAD_ENDPOINT`, `OSAI_UPLOAD_REGION` | Private S3-compatible bucket. Set region to `auto` for R2 |
 | `OSAI_UPLOAD_ACCESS_KEY`, `OSAI_UPLOAD_SECRET_KEY` | Rocket object read/write credentials |
 | `OSAI_READER_UPLOAD_ACCESS_KEY`, `OSAI_READER_UPLOAD_SECRET_KEY` | Separate read-only object credentials |
 
-The hosted Mongo endpoint requires mutual TLS. Supply all four Worker secrets
-`OSAI_MONGO_TLS_CA_PEM`, `OSAI_ROCKET_MONGO_TLS_CLIENT_PEM`,
-`OSAI_ADAPTER_MONGO_TLS_CLIENT_PEM`, and `OSAI_READER_MONGO_TLS_CLIENT_PEM`.
+The Rocket-to-adapter OAuth pair is generated afresh inside the container at
+each start and is not a binding.
+
+The hosted Mongo endpoint requires mutual TLS. Supply all three Worker secrets
+`OSAI_MONGO_TLS_CA_PEM`, `OSAI_ROCKET_MONGO_TLS_CLIENT_PEM` and
+`OSAI_READER_MONGO_TLS_CLIENT_PEM`.
 Use a separate combined client certificate and private key per DB user.
-Keep SCRAM, `authSource`, and `replicaSet` in the three protected Mongo URLs.
+Keep SCRAM, `authSource`, and `replicaSet` in the two protected Mongo URLs.
 The launcher adds the CA and client certificate paths in its private ephemeral
 directory and requires hostname verification. Omit TLS file paths, insecure
 TLS flags and any setting that disables TLS from the Mongo URLs. Each advertised

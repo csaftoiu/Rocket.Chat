@@ -176,13 +176,14 @@ class AdapterTest(unittest.TestCase):
         fetch(f"{self.base}/auth/osai/authorize?{query}", headers={"Cookie": "rc_uid=U2; rc_token=tok-bob"})
         FakeMattermost.grants["s2"] = {"grant": "g2", "mm_user_id": ADA}
         status, headers = self.gate("__Host-osai_pending=s2; rc_uid=U2; rc_token=tok-bob")
-        self.assertEqual(status, 204)
+        self.assertEqual((status, headers["X-OSAI-User"]), (204, ADA))  # the provider user Rocket.Chat must match
         self.assertNotIn("X-OSAI-Clear-Site-Data", headers)
         self.assertEqual((headers["X-OSAI-Cookie-2"], headers["X-OSAI-Cookie-3"]),
                          ("rc_uid=; Max-Age=0; Path=/", "rc_token=; Max-Age=0; Path=/"))
         gate = headers["X-OSAI-Cookie-1"].split(";")[0]
         self.assertEqual(self.gate(f"{gate}; rc_uid=U2; rc_token=tok-bob")[0], 401)  # held before the trip
-        self.assertEqual(self.gate(f"{gate}; rc_uid=U1; rc_token=tok-ada")[0], 204)
+        status, headers = self.gate(f"{gate}; rc_uid=U1; rc_token=tok-ada")
+        self.assertEqual((status, headers["X-OSAI-User"]), (204, ADA))
         self.assertEqual(self.gate("__Host-osai_pending=s2")[0], 401)  # a grant opens one gate only
 
     def test_ended_grant_or_deactivation_closes_gates_and_connections(self):
