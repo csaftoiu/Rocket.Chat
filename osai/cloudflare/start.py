@@ -1,12 +1,26 @@
 """Supervise the four processes without sharing their credentials."""
 import os
 import signal
+import ssl
 import subprocess
 import sys
 import time
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 BASE = Path("/opt/osai")
+MONGO_CLIENTS = {
+    "MONGO_URL": "OSAI_ROCKET_MONGO_TLS_CLIENT_PEM",
+    "OSAI_ADAPTER_MONGO_URL": "OSAI_ADAPTER_MONGO_TLS_CLIENT_PEM",
+    "OSAI_READER_MONGO_URL": "OSAI_READER_MONGO_TLS_CLIENT_PEM",
+}
+MONGO_CA = "OSAI_MONGO_TLS_CA_PEM"
+UNSUPPORTED_TLS_OPTIONS = {
+    "tlscafile", "tlscertificatekeyfile", "tlscertificatekeyfilepassword",
+    "tlsinsecure", "tlsallowinvalidcertificates", "tlsallowinvalidhostnames",
+    "tlsdisableocspendpointcheck", "tlsdisablecertificaterevocationcheck",
+}
 
 
 def required(names):
@@ -16,7 +30,53 @@ def required(names):
     return values
 
 
-def main():
+def mongo_tls_uri(uri, ca_path, client_path):
+    target = urlsplit(uri)
+    if target.scheme not in {"mongodb", "mongodb+srv"} or not target.netloc or target.fragment:
+        raise ValueError("Invalid Mongo connection")
+    options = []
+    for key, value in parse_qsl(target.query, keep_blank_values=True, strict_parsing=True):
+        normalized = key.casefold()
+        if normalized in UNSUPPORTED_TLS_OPTIONS:
+            raise ValueError("Unsupported Mongo TLS URI option")
+        if normalized in {"tls", "ssl"}:
+            if value.casefold() != "true":
+                raise ValueError("Mongo TLS must be enabled")
+        else:
+            options.append((key, value))
+    options.extend((("tls", "true"), ("tlsCAFile", ca_path), ("tlsCertificateKeyFile", client_path)))
+    return urlunsplit(target._replace(query=urlencode(options)))
+
+
+def configure_mongo_tls(directory):
+    uris = required(" ".join(MONGO_CLIENTS))
+    ca_and_clients = [MONGO_CA, *MONGO_CLIENTS.values()]
+    if not any(key in os.environ for key in ca_and_clients):
+        return uris
+
+    pems = required(" ".join(ca_and_clients))
+    ca = directory / "ca.pem"
+    ca.write_text(pems[MONGO_CA])
+    ca.chmod(0o600)
+    certificates = set()
+    for uri_name, pem_name in MONGO_CLIENTS.items():
+        path = directory / f"{uri_name.lower()}.pem"
+        pem = pems[pem_name]
+        begin, end = "-----BEGIN CERTIFICATE-----", "-----END CERTIFICATE-----"
+        start = pem.index(begin)
+        certificate = ssl.PEM_cert_to_DER_cert(pem[start:pem.index(end, start) + len(end)])
+        if certificate in certificates:
+            raise ValueError("Mongo clients require distinct certificates")
+        certificates.add(certificate)
+        path.write_text(pem)
+        path.chmod(0o600)
+        context = ssl.create_default_context(cafile=str(ca))
+        context.load_cert_chain(str(path), password=b"")
+        uris[uri_name] = mongo_tls_uri(uris[uri_name], ca, path)
+    return uris
+
+
+def start(mongo):
     public = {}
     for file in ("common.env", "sso.env", "osaid.env"):
         for line in (BASE / "settings" / file).read_text().splitlines():
@@ -30,8 +90,9 @@ def main():
     public["ROOT_URL"] = origin
     adapter = public | required(
         "OSAI_ROCKET_CLIENT_ID OSAI_ROCKET_CLIENT_SECRET OSAI_SSO_CLIENT_ID OSAI_SSO_CLIENT_SECRET "
-        "OSAI_ADAPTER_MONGO_URL OSAI_ROCKET_SYNC_USER OSAI_ROCKET_SYNC_PASSWORD"
+        "OSAI_ROCKET_SYNC_USER OSAI_ROCKET_SYNC_PASSWORD"
     ) | {
+        "OSAI_ADAPTER_MONGO_URL": mongo["OSAI_ADAPTER_MONGO_URL"],
         "OSAI_ROCKET_ORIGIN": origin,
         "OSAI_FORUM_ORIGIN": public["OSAI_FORUM_URL"],
         "OSAI_WWW_ORIGIN": public["OSAI_WWW_URL"],
@@ -42,9 +103,10 @@ def main():
     }
     reader = public | required(
         "OSAI_UPLOAD_BUCKET OSAI_UPLOAD_ENDPOINT OSAI_UPLOAD_REGION "
-        "OSAI_READER_MONGO_URL OSAI_READER_UPLOAD_ACCESS_KEY OSAI_READER_UPLOAD_SECRET_KEY"
-    )
-    rocket = public | required("MONGO_URL") | {
+        "OSAI_READER_UPLOAD_ACCESS_KEY OSAI_READER_UPLOAD_SECRET_KEY"
+    ) | {"OSAI_READER_MONGO_URL": mongo["OSAI_READER_MONGO_URL"]}
+    rocket = public | {
+        "MONGO_URL": mongo["MONGO_URL"],
         "Accounts_OAuth_Custom_Osai_url": origin,
         "Accounts_OAuth_Custom_Osai_id": adapter["OSAI_ROCKET_CLIENT_ID"],
         "Accounts_OAuth_Custom_Osai_secret": adapter["OSAI_ROCKET_CLIENT_SECRET"],
@@ -102,6 +164,7 @@ def main():
 
 if __name__ == "__main__":
     try:
-        sys.exit(main())
+        with TemporaryDirectory(prefix="osai-mongo-") as directory:
+            sys.exit(start(configure_mongo_tls(Path(directory))))
     except (ValueError, KeyError, OSError):
         sys.exit("Missing or invalid Rocket runtime configuration")
