@@ -12,8 +12,9 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, build_opener
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "sso"), str(ROOT / "public-reader")]
+sys.path[:0] = [str(ROOT / "sso"), str(ROOT / "public-reader"), str(ROOT / "cloudflare")]
 import oauth_adapter  # noqa: E402
+import start  # noqa: E402
 import reader  # noqa: E402
 
 ORIGIN = "https://chat.osaid.io"
@@ -89,6 +90,10 @@ class AdapterTest(unittest.TestCase):
             "OSAI_ROCKET_WSPROXY_CONTROL_URL": serve(ThreadingHTTPServer(("127.0.0.1", 0), FakeConnections)),
             "OSAI_ROCKET_CLIENT_ID": "rc-client", "OSAI_ROCKET_CLIENT_SECRET": "rc-secret",
             "OSAI_SSO_CLIENT_ID": "mm-client", "OSAI_SSO_CLIENT_SECRET": "mm-secret", "OSAI_ROCKET_ADAPTER_PORT": "0",
+            "OSAI_ROCKET_THEME_CSS": str(ROOT / "theme" / "osai.css"),
+            "OSAI_ROCKET_SIGNIN_BAR": start.site_bar({"OSAI_WWW_URL": "https://osaid.io", "OSAI_FORUM_URL":
+                "https://forum.osaid.io", "OSAI_CHAT_URL": "https://mm.osaid.io", "OSAI_AUTH_URL": "https://auth.osaid.io"},
+                False, signed_in=False),
         })
         cls.adapter = oauth_adapter.Adapter()
         cls.base = serve(cls.adapter)
@@ -157,7 +162,12 @@ class AdapterTest(unittest.TestCase):
                       'sessionStorage.setItem(k,JSON.stringify({to:to,at:Date.now()}))}catch(e){}'
                       + oauth_adapter.ONE_TRIP + '</script>', body)
         self.assertNotIn("<", oauth_adapter.ONE_TRIP)  # escaped as \u003c, which would break the script
-        self.assertIn('<p id="osai-wait" role="status" hidden>', body)
+        # From the first paint: the shared bar (signed out) and a status, styled inline, nothing to load first.
+        self.assertIn('<a href="https://forum.osaid.io/">Forum &amp; Wiki</a>', body)
+        self.assertIn('<a href="/auth/osai/signin" data-osai="signin">Sign in</a></div></nav>'
+                      '<p id="osai-wait" role="status">Signing in…</p><script>', body)
+        self.assertIn(".osai-bar {", body)
+        self.assertNotRegex(body, r"<link|<script src|@import")
         # A sign-in, API or reader page, or one carrying a credential, is never stored: only the earlier one is dropped.
         for sensitive in ("/api/v1/me", "/public/general", "/AUTH/osai/signout", "/./auth/x", "/%2e/api",
                           "/home?loginCode=a", "/channel/a?x=1&RC_Token=t", "/channel/a?rc%5Fuid=u"):
@@ -167,9 +177,7 @@ class AdapterTest(unittest.TestCase):
         # The same patterns as session.js, which refuses them again at the landing.
         script = (Path(__file__).parents[1] / "sso" / "session.js").read_text()
         for pattern in (oauth_adapter.REFUSED_PATH, oauth_adapter.REFUSED_PARAMETER):
-            self.assertIn(f"/{pattern.pattern}/i;", script)
-            self.assertIn(f"/{pattern.pattern}/i.test(", oauth_adapter.ONE_TRIP)  # a waiting tab's own page
-        # A refused page load: a fragment only the browser holds joins the remembered page.
+            self.assertIn(f"/{pattern.pattern}/i;", script)        # A refused page load: a fragment only the browser holds joins the remembered page.
         body = fetch(f"{self.base}/auth/osai/login?" + urlencode({"return": page + "<", "fragment": "browser"}))[2].decode()
         self.assertIn('+location.hash', body)
         self.assertNotIn("<\"", body)

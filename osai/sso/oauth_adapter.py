@@ -28,6 +28,7 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -56,21 +57,15 @@ ONE_TRIP = (
     'mine=sessionStorage.getItem(K);if(d&&at>=t0)return"joined";'
     'if(!d&&at>0&&String(at)!==mine&&n>=at&&B>n-at&&B>n-t0)return"busy";'
     'localStorage.setItem(K,String(n));sessionStorage.setItem(K,String(n));return"claimed"}'
-    # The waiting tab's own page, under session.js's returnPath rules (same patterns, checked by the tests).
-    'function page(raw){try{var u=new URL(raw,location.href),path=u.pathname+u.search+u.hash,bad=false;'
-    'u.searchParams.forEach(function(v,k){if(/@P@/i.test(k))bad=true});'
-    'return 2048>=raw.length&&!/[\\s\\\\\\u0000-\\u001f\\u007f]/.test(raw)&&u.origin===location.origin&&!u.username'
-    '&&!u.password&&path.charAt(0)==="/"&&path.charAt(1)!=="/"&&!/@R@/i.test(u.pathname)&&!bad?path:null}'
-    'catch(e){return null}}'
-    'function back(){var to=null;try{var v=sessionStorage.getItem("osai.return");sessionStorage.removeItem("osai.return");'
-    'var b=JSON.parse(v),n=Date.now();if(b&&typeof b.to=="string"&&300000>=n-b.at&&n>=b.at)to=page(b.to)}catch(e){}'
-    'location.replace(to||"/home")}'
-    'function show(){document.getElementById("osai-wait").hidden=false}'
+    # The waiting tab opens /home and session.js takes it there as a landing: its own page (osai.return) under the
+    # same checks, through Rocket.Chat's router once the session is confirmed.
+    'function back(){try{sessionStorage.setItem("osai.joined",String(Date.now()))}catch(e){}location.replace("/home")}'
+    'function show(){document.getElementById("osai-wait").textContent="Finishing your sign-in in another tab…"}'
     'function step(){var p;try{p=navigator.locks?navigator.locks.request(K,decide):Promise.resolve(decide())}'
     'catch(e){p=Promise.reject(e)}'
     'p.then(null,function(){return"claimed"}).then(function(r){if(r==="claimed")go();else if(r==="joined")back();'
     'else{show();setTimeout(step,250)}})}'
-    'step()})()' % ONE_TRIP_WAIT_MS).replace("@P@", REFUSED_PARAMETER.pattern).replace("@R@", REFUSED_PATH.pattern)
+    'step()})()' % ONE_TRIP_WAIT_MS)
 TRIP_COOKIE = "osai_trip"
 PENDING_COOKIE = "__Host-osai_pending"
 GATE_COOKIE = "__Host-osai_gate"
@@ -136,6 +131,18 @@ class Adapter(ThreadingHTTPServer):
         # Private bootstrap: the Worker admits only its fixed operator REST calls carrying the bootstrap token.
         self.bootstrap = os.environ.get("OSAI_ROCKET_PRIVATE_BOOTSTRAP") == "true"
         self.redirect_uri = self.origin + "/_oauth/osai"
+        # The sign-in page: the shared bar (signed out) and theme inline, so its first paint is the bar and a status.
+        theme = Path(os.environ["OSAI_ROCKET_THEME_CSS"]).read_text()
+        if re.search(r"</", theme):
+            raise ValueError("Unexpected markup in the theme")
+        self.signin_page = (
+            '<!doctype html><meta charset="utf-8"><meta name="color-scheme" content="light">'
+            '<meta name="viewport" content="width=device-width, initial-scale=1"><title>Signing in</title>'
+            '<noscript><meta http-equiv="refresh" content="0;url=/oauth/osai"></noscript>'
+            f'<style>{theme}body{{margin:0;background:var(--osai-ivory)}}#osai-wait{{margin:0;'
+            'padding:calc(var(--osai-bar-h) + 1rem) clamp(1.1rem,0.6rem + 2.4vw,2.5rem) 0;'
+            'color:var(--osai-navy-900);font:600 .875rem/1.55 var(--osai-sans)}</style>'
+            f'<body>{os.environ["OSAI_ROCKET_SIGNIN_BAR"]}<p id="osai-wait" role="status">Signing in…</p>')
         self.lock = threading.Lock()
         self.tickets = {}
         self.gates = {}
@@ -408,13 +415,7 @@ class Handler(BaseHTTPRequestHandler):
                                  f"sessionStorage.setItem(k,JSON.stringify({{to:to,at:Date.now()}}))")
                     remember = f"try{{var k={json.dumps(RETURN_KEY)};sessionStorage.removeItem(k);{store}}}catch(e){{}}"
                 carry = (remember + ONE_TRIP).replace("<", "\\u003c")
-                self.reply(200, cookies=counted, html=(
-                    '<!doctype html><meta charset="utf-8"><meta name="color-scheme" content="light">'
-                    '<title>Signing in</title><noscript><meta http-equiv="refresh" content="0;url=/oauth/osai"></noscript>'
-                    '<style>body{margin:0;background:#fbf8f1;color:#0a1730;font:600 .875rem/1.55 "Public Sans",system-ui,'
-                    'sans-serif}p{margin:0;padding:12px clamp(1.1rem,0.6rem + 2.4vw,2.5rem)}</style>'
-                    '<body><p id="osai-wait" role="status" hidden>Finishing your sign-in in another tab…</p>'
-                    f'<script>{carry}</script>'))
+                self.reply(200, cookies=counted, html=server.signin_page + f'<script>{carry}</script>')
             elif target.path == "/auth/osai/authorize":
                 params = parameters(target.query, ("response_type", "client_id", "redirect_uri", "state"),
                                     ("code_challenge", "code_challenge_method", "scope", "prompt"))

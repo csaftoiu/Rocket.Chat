@@ -161,15 +161,17 @@ def custom_scripts(public):
     }
 
 
-def site_bar(public, guest_only):
+def site_bar(public, guest_only, signed_in=True):
     """The shared site bar, served inside Rocket.Chat's first HTML so it shows from the first paint; session.js
-    takes it over. Every native page passed the provider gate, so its account slot is the signed-in one."""
+    takes it over. Every native page passed the provider gate, so its account slot is the signed-in one; the
+    adapter's sign-in page shows the signed-out one."""
     if guest_only:
         return ""
     sites = [(public["OSAI_WWW_URL"] + "/", "Website", ""), (public["OSAI_FORUM_URL"] + "/", "Forum &amp; Wiki", ""),
              (public["OSAI_CHAT_URL"] + "/", "Mattermost", ""), ("/", "Rocket.Chat", ' aria-current="page"')]
     account = [(public["OSAI_AUTH_URL"] + "/sso/account", "Account", ""),
-               ("/auth/osai/signout", "Sign out", ' data-osai="signout"')]
+               ("/auth/osai/signout", "Sign out", ' data-osai="signout"')] if signed_in else [
+               ("/auth/osai/signin", "Sign in", ' data-osai="signin"')]
     links = lambda items: "".join(f'<a href="{href}"{extra}>{label}</a>' for href, label, extra in items)
     bar = (f'<nav class="osai-bar" aria-label="OSAI Defense sites"><div>{links(sites)}</div>'
            f"<div>{links(account)}</div></nav>")
@@ -203,6 +205,9 @@ def start(mongo, directory):
             "OSAI_ROCKET_ADAPTER_HOST": "127.0.0.1",
             "OSAI_ROCKET_ADAPTER_PORT": "3200",
             "OSAI_ROCKET_WSPROXY_CONTROL_URL": "http://127.0.0.1:3301",
+            # Its sign-in page shows the shared bar and theme from the first paint, with nothing to load first.
+            "OSAI_ROCKET_SIGNIN_BAR": site_bar(public, False, signed_in=False),
+            "OSAI_ROCKET_THEME_CSS": str(BASE / "theme" / "osai.css"),
         }
         connections = {"PATH": public["PATH"], "OSAI_ROCKET_WSPROXY_PORT": "3300",
                        "OSAI_ROCKET_WSPROXY_CONTROL_PORT": "3301"}

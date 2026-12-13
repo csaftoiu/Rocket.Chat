@@ -20,12 +20,22 @@
   // The page a sign-in trip started from: the adapter's /auth/osai/login page keeps it in the tab that made the trip
   // (sessionStorage osai.return, at most 300 s). Taken once, removed before use, by the first confirmed check after
   // the login, and only in the document Rocket.Chat's OAuth login opened (/home?loginCode=…, still this document's
-  // navigation entry after Rocket.Chat replaces the address). Anything else, or nothing, stays on /home.
+  // navigation entry after Rocket.Chat replaces the address), or the plain /home a tab that waited on another tab's
+  // trip opened just now (sessionStorage osai.joined, at most 60 s, taken by this document whatever it is).
+  // Anything else, or nothing, stays on /home.
   let landing = (() => {
+    let joined = false;
+    try {
+      const at = Number(sessionStorage.getItem('osai.joined'));
+      sessionStorage.removeItem('osai.joined');
+      joined = at > 0 && Date.now() - at <= 60000 && Date.now() >= at;
+    } catch {
+      // no storage: no joined landing
+    }
     try {
       const opened = new URL(performance.getEntriesByType('navigation')[0].name);
       return opened.origin === location.origin && opened.pathname === '/home'
-        && Boolean(opened.searchParams.get('loginCode'));
+        && (Boolean(opened.searchParams.get('loginCode')) || (joined && !opened.search && !opened.hash));
     } catch {
       return false;
     }
