@@ -56,15 +56,21 @@ ONE_TRIP = (
     'mine=sessionStorage.getItem(K);if(d&&at>=t0)return"joined";'
     'if(!d&&at>0&&String(at)!==mine&&n>=at&&B>n-at&&B>n-t0)return"busy";'
     'localStorage.setItem(K,String(n));sessionStorage.setItem(K,String(n));return"claimed"}'
-    'function back(){var to="/home";try{var v=sessionStorage.getItem("osai.return");sessionStorage.removeItem("osai.return");'
-    'var b=JSON.parse(v),n=Date.now();if(b&&typeof b.to=="string"&&b.to.indexOf(location.origin+"/")===0'
-    '&&300000>=n-b.at&&n>=b.at)to=b.to}catch(e){}location.replace(to)}'
+    # The waiting tab's own page, under session.js's returnPath rules (same patterns, checked by the tests).
+    'function page(raw){try{var u=new URL(raw,location.href),path=u.pathname+u.search+u.hash,bad=false;'
+    'u.searchParams.forEach(function(v,k){if(/@P@/i.test(k))bad=true});'
+    'return 2048>=raw.length&&!/[\\s\\\\\\u0000-\\u001f\\u007f]/.test(raw)&&u.origin===location.origin&&!u.username'
+    '&&!u.password&&path.charAt(0)==="/"&&path.charAt(1)!=="/"&&!/@R@/i.test(u.pathname)&&!bad?path:null}'
+    'catch(e){return null}}'
+    'function back(){var to=null;try{var v=sessionStorage.getItem("osai.return");sessionStorage.removeItem("osai.return");'
+    'var b=JSON.parse(v),n=Date.now();if(b&&typeof b.to=="string"&&300000>=n-b.at&&n>=b.at)to=page(b.to)}catch(e){}'
+    'location.replace(to||"/home")}'
     'function show(){document.getElementById("osai-wait").hidden=false}'
     'function step(){var p;try{p=navigator.locks?navigator.locks.request(K,decide):Promise.resolve(decide())}'
     'catch(e){p=Promise.reject(e)}'
     'p.then(null,function(){return"claimed"}).then(function(r){if(r==="claimed")go();else if(r==="joined")back();'
     'else{show();setTimeout(step,250)}})}'
-    'step()})()' % ONE_TRIP_WAIT_MS)
+    'step()})()' % ONE_TRIP_WAIT_MS).replace("@P@", REFUSED_PARAMETER.pattern).replace("@R@", REFUSED_PATH.pattern)
 TRIP_COOKIE = "osai_trip"
 PENDING_COOKIE = "__Host-osai_pending"
 GATE_COOKIE = "__Host-osai_gate"

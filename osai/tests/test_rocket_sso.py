@@ -168,6 +168,7 @@ class AdapterTest(unittest.TestCase):
         script = (Path(__file__).parents[1] / "sso" / "session.js").read_text()
         for pattern in (oauth_adapter.REFUSED_PATH, oauth_adapter.REFUSED_PARAMETER):
             self.assertIn(f"/{pattern.pattern}/i;", script)
+            self.assertIn(f"/{pattern.pattern}/i.test(", oauth_adapter.ONE_TRIP)  # a waiting tab's own page
         # A refused page load: a fragment only the browser holds joins the remembered page.
         body = fetch(f"{self.base}/auth/osai/login?" + urlencode({"return": page + "<", "fragment": "browser"}))[2].decode()
         self.assertIn('+location.hash', body)
