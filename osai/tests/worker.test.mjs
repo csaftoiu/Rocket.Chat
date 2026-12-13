@@ -76,10 +76,61 @@ test("members mode admits nobody without an explicit access setting, and only th
   assert.equal(forwarded[0].headers.get("Cookie"), "a=1; rc_uid=u", "stripped before forwarding");
   const only = await ask(good, "__Host-osai_accept=tok-1");
   assert.equal([only.status, forwarded[2].headers.has("Cookie")].join(), "200,false");
-  // The hold's answer stays reachable; guest-only and bootstrap modes keep their own gates.
-  const maintenance = await worker.fetch(new Request("https://chat.osaid.io/public/"), { ROCKET, OSAI_ROCKET_MAINTENANCE: "1" });
-  assert.equal([maintenance.status, forwarded.length].join(), "200,4");
   assert.equal((await call("/public/", { env: { OSAI_ROCKET_GUEST_ONLY: "true" } })).reached, 1);
+});
+
+test("during the hold the Worker forwards nothing and reports state only from the hold's own RPC", { timeout: 5000 }, async () => {
+  const requests = [
+    new Request("https://chat.osaid.io/"), new Request("https://chat.osaid.io/public/"),
+    new Request("https://chat.osaid.io/api/v1/login", { method: "POST", body: "{}" }),
+    new Request("https://chat.osaid.io/websocket", { headers: { Upgrade: "websocket" } }),
+  ];
+  const stub = extra => {
+    const seen = [];
+    return { seen, ROCKET: { getByName: () => ({ fetch: async r => { seen.push(r); return new Response("forwarded"); }, ...extra }) } };
+  };
+  // A stand-in timer: pending until the hanging case, which expires it at once (no real 10 s timers left behind).
+  const real = globalThis.scheduler, waits = [];
+  let expire = false;
+  globalThis.scheduler = { wait: ms => { waits.push(ms); return expire ? Promise.resolve() : new Promise(() => {}); } };
+  try {
+    for (const [name, extra, want] of [
+      ["current hold object", { maintenanceStatus: async () => "stopped" }, "stopped"],
+      ["running", { maintenanceStatus: async () => "running" }, "running"],
+      ["earlier Worker version without the RPC", {}, "unavailable"],
+      ["object still on the open or accepting version", { maintenanceStatus: async () => "unavailable" }, "unavailable"],
+      ["RPC failure", { maintenanceStatus: async () => { throw new Error("gone"); } }, "unavailable"],
+      ["unexpected answer", { maintenanceStatus: async () => "ok" }, "unavailable"],
+    ]) {
+      for (const mode of [{ OSAI_ROCKET_GUEST_ONLY: "true" }, { OSAI_ROCKET_MEMBER_ACCESS: "open" }]) {
+        const { seen, ROCKET } = stub(extra);
+        for (const request of requests) {
+          const response = await worker.fetch(request.clone(), { ROCKET, OSAI_ROCKET_MAINTENANCE: "1", ...mode });
+          assert.deepEqual([response.status, response.headers.get("Cache-Control"), response.headers.get("X-OSAI-Container")],
+            [503, "no-store", want], `${name} ${request.method} ${new URL(request.url).pathname}`);
+        }
+        assert.equal(seen.length, 0, `${name}: nothing forwarded`);
+      }
+    }
+    expire = true;
+    const { seen, ROCKET } = stub({ maintenanceStatus: () => new Promise(() => {}) });
+    const response = await worker.fetch(requests[1].clone(), { ROCKET, OSAI_ROCKET_MAINTENANCE: "1", OSAI_ROCKET_MEMBER_ACCESS: "open" });
+    assert.deepEqual([response.status, response.headers.get("X-OSAI-Container"), seen.length], [503, "unavailable", 0], "RPC that never answers");
+    assert.deepEqual(new Set(waits), new Set([10_000]), "bounded by 10 s");
+  } finally { globalThis.scheduler = real; }
+});
+
+test("the hold's RPC holds only under the object's own maintenance setting", async () => {
+  const open = workspace({ running: true, mode: "guest" });
+  assert.equal(await open.restart().maintenanceStatus(), "unavailable");
+  assert.deepEqual(open.calls, [], "no hold, start or signal from an object without the hold");
+  const hold = workspace({ running: true, mode: "guest", env: { OSAI_ROCKET_GUEST_ONLY: "true", OSAI_ROCKET_MAINTENANCE: "1" } });
+  const object = hold.restart();
+  assert.equal(await object.maintenanceStatus(), "running");
+  await object.stopping;
+  hold.container.running = false;
+  assert.equal(await object.maintenanceStatus(), "stopped");
+  assert.deepEqual(hold.calls, ["signal 15"], "one graceful signal, nothing started");
 });
 
 // The Durable Object with a stand-in container and storage (one object per `restart`, sharing both).

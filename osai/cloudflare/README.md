@@ -255,16 +255,24 @@ required`. A private bootstrap or an older image therefore never carries over
 into another mode.
 
 Hold (private setup, release and rollback): deploy the Worker with
-`--var OSAI_ROCKET_MAINTENANCE:1`. Every request that reaches the Durable Object
-gets a 503 with `Cache-Control: no-store`, `Retry-After: 30` and
-`X-OSAI-Container: running|stopped|stop-failed`. The object starts nothing and
-deletes its renewal alarm. It waits until its own admitted requests have their
-response headers, then sends one graceful SIGTERM, shared by concurrent requests
-and never repeated; the launcher stops its children (SIGKILL only after 8
-seconds). A failure to signal is logged, reported as `stop-failed` and retried
-by the next request; nothing is destroyed or killed by the Worker. Trigger the
-hold with `GET https://chat.osaid.io/public/` (guest-only; any request that the
-Worker admits to the Durable Object works) and repeat until the header says
+`--var OSAI_ROCKET_MAINTENANCE:1`. The Worker then answers every request itself,
+whatever its method, path or mode (WebSocket upgrades and the bare root
+included), with a 503 carrying `Cache-Control: no-store`, `Retry-After: 30` and
+`X-OSAI-Container: running|stopped|stop-failed|unavailable`; no client request
+is ever forwarded to the Durable Object. It learns the container state only by
+calling the object's no-argument RPC `maintenanceStatus()`, waiting at most 10
+seconds. The object answers only if its own copy of the variable is `1`
+(otherwise `unavailable`); it then starts nothing, deletes its renewal alarm,
+waits until requests it admitted earlier have their response headers, and sends
+one graceful SIGTERM, shared by concurrent calls and never repeated; the
+launcher stops its children (SIGKILL only after 8 seconds). A failure to signal
+is logged, reported as `stop-failed` and retried on the next call; nothing is
+destroyed or killed by the Worker. An object still running older code (during
+Cloudflare's gradual code update, which can take minutes), one without the RPC,
+an error or a timeout all report `unavailable`, which proves nothing; the
+Worker never falls back to the object's `fetch` and never starts a container.
+The RPC is not reachable from the internet. Trigger the hold with any request,
+e.g. `GET https://chat.osaid.io/public/`, and repeat until the header says
 `stopped`, then confirm that the Rocket Mongo user holds zero sessions, twice.
 Release the hold by deploying the intended Worker without the variable; the next
 request starts the container and records its mode and release.

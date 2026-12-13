@@ -272,13 +272,21 @@ export class Rocket extends DurableObject {
     throw new Error("Rocket startup timeout");
   }
 
-  async fetch(request) {
+  // The hold's only entry from the Worker (RPC, no arguments, no client request): this object applies the hold only
+  // under its own maintenance setting, so an object still running an earlier Worker version proves nothing.
+  async maintenanceStatus() {
+    if (this.env.OSAI_ROCKET_MAINTENANCE !== "1") return "unavailable";
     const container = this.ctx.container;
+    const state = container.running ? (this.stopFailed ? "stop-failed" : "running") : "stopped";
+    void this.hold(); // also clears a leftover renewal alarm when already stopped
+    return state;
+  }
+
+  async fetch(request) {
     if (this.env.OSAI_ROCKET_MAINTENANCE === "1") {
-      const state = container.running ? (this.stopFailed ? "stop-failed" : "running") : "stopped";
-      void this.hold(); // also clears a leftover renewal alarm when already stopped
-      return held(state, "Rocket.Chat is paused for maintenance");
+      return held(await this.maintenanceStatus(), "Rocket.Chat is paused for maintenance");
     }
+    const container = this.ctx.container;
     // A workspace started in another mode or release (or before they were recorded) is neither served nor renewed:
     // it needs a hold first, so a private bootstrap or an older image never carries over.
     if (container.running && (await this.started()) !== runAs(this.env)) {
@@ -319,10 +327,22 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.hostname !== origin) return new Response(null, { status: 404 });
+    if (env.OSAI_ROCKET_MAINTENANCE === "1") {
+      // No client request is ever forwarded during a hold (an object may still run the previous Worker version for
+      // minutes after a deploy). Its state comes only from the hold's own RPC; anything else is "unavailable".
+      let state = "unavailable";
+      try {
+        const reply = await Promise.race([env.ROCKET.getByName("workspace").maintenanceStatus(), scheduler.wait(10_000)]);
+        if (["running", "stopped", "stop-failed"].includes(reply)) state = reply;
+      } catch (error) {
+        console.error("Rocket.Chat hold status unavailable", String(error));
+      }
+      return held(state, "Rocket.Chat is paused for maintenance");
+    }
     const token = env.OSAI_ROCKET_BOOTSTRAP_TOKEN;
     const cookies = splitAcceptCookie(request.headers.get("Cookie"));
-    if (modeOf(env) === "members" && env.OSAI_ROCKET_MAINTENANCE !== "1") {
-      // Before anything reaches the workspace, WebSockets included; the hold's own answer stays reachable.
+    if (modeOf(env) === "members") {
+      // Before anything reaches the workspace, WebSockets included.
       const access = memberAccess(env.OSAI_ROCKET_MEMBER_ACCESS);
       if (access === null) console.error("Rocket.Chat member access misconfigured: admitting nobody");
       if (access !== "open" && !(access && await accepted(cookies.values, access))) {
