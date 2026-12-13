@@ -50,15 +50,14 @@ are `OSAI_ROCKET_MONGO_TLS_CLIENT_PEM`,
 
 ## Private path
 
-A future approved relay must admit only authenticated client traffic, forward
-only to the dedicated loopback listener and preserve Mongo's end-to-end TLS
-and SCRAM checks. The driver's seed and advertised replica member must both
-resolve over the approved path and match the certificate SAN. Do not copy
-the loopback member name into hosted application configuration. Plan and
-test the routed member DNS and certificate before any deployment. An
-Access-authenticated Tunnel route still needs its client and a real hosted
-reconnect rehearsal. A Workers VPC binding does not give the Rocket
-container's Linux process a private interface.
+The Access-authenticated Tunnel forwards to the dedicated Mongo loopback
+listener and preserves end-to-end TLS and SCRAM. The hosted Rocket runtime
+starts its own IPv4 loopback relay at `127.0.0.1:27018` before connecting.
+Use `localhost:27018` in the hosted Mongo URIs so the seed and advertised
+replica member both resolve through that relay and match the certificate
+SAN. Check access denial and hosted reconnect behavior before deployment.
+A Workers VPC binding does not give the Rocket container's Linux process a
+private interface.
 
 ## Backup and recovery
 
@@ -70,17 +69,18 @@ into the input directory's mode-0700 `keyring/` and save its fingerprint in
 `./backup.sh BACKUP_DIR PROTECTED_OUTPUT_DIR/backup.gpg`. The script streams
 the dump into GPG and publishes only a completed encrypted file under a
 mode-0700 directory. It does not write backup data to the terminal.
-Transfer ciphertext only to an approved off-host backup
-destination independent of active R2 attachments. Check its checksum after
-transfer. Proposed retention is seven daily and four weekly backups, with
-alerts on failed, missing or oversized transfers.
+Transfer ciphertext to the private Standard R2 bucket
+`osaid-rocket-backups`, using its dedicated bucket-scoped writer. Retrieve
+it with the separate read-only restore credential and verify the checksum.
+Proposed retention is seven daily and four weekly backups, with alerts
+on failed, missing or oversized transfers.
 
-Rehearse decrypting off host and streaming into a fresh isolated Mongo
+Rehearse decrypting off mgmweb and streaming into a fresh isolated Mongo
 instance with `mongorestore --archive --gzip --oplogReplay`. Verify counts,
 indexes and authenticated application reads before considering a restore
-complete. Keep the decrypt key off the database host. Only the dedicated
-replica set is in scope for the full oplog-consistent dump. Validate the
-retention job and off-host restore before a real migration.
+complete. Only the dedicated replica set is in scope for the full
+oplog-consistent dump. Validate the retention job and off-host restore
+before a real migration.
 
 ## Optional outbound connector
 
@@ -111,9 +111,11 @@ transport recovery, and a fresh change event before hosted use.
 
 For unattended recovery, keep the backup writer credential in the host
 operator's protected scheduler context. Keep the restore reader and
-recipient GPG private key off mgmweb and Rocket, in a separate encrypted
-keyring controlled by the owner or designated restore operator. Keep an
-encrypted escrow copy independent of the bucket. Only the recipient
-public key and verified fingerprint belong on mgmweb. Rehearse a host
-reboot and independent connector/DB restart before cutover. The one member
-has no failover during host maintenance or storage loss.
+recipient GPG private key under restricted owner custody on a separate
+recovery host. Keep a password-protected export and its recovery material
+in separate protected directories. Only the recipient public key and
+verified fingerprint belong on the Mongo host. Losing the recovery host
+can lose all key copies kept there. Verify persistent rootless user-manager
+units and rehearse isolated connector and Mongo service restarts before
+cutover. The one member has no failover during host maintenance or storage
+loss.
