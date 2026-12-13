@@ -52,6 +52,12 @@ class FakeMattermost(Fake):
     profile = {"id": ADA, "username": "ada", "nickname": " Ada L ", "delete_at": 0}
     grants = {}
     logouts = []
+    agents = set()
+
+    def parse_request(self):
+        ok = super().parse_request()
+        self.agents.add(self.headers.get("User-Agent"))
+        return ok
 
     def do_POST(self):
         body = parse_qs(self.rfile.read(int(self.headers["Content-Length"] or 0)).decode())
@@ -137,6 +143,8 @@ class AdapterTest(unittest.TestCase):
         status, _, body = fetch(self.base + "/auth/osai/identity", headers={"Authorization": "Bearer " + ticket})
         self.assertEqual((status, json.loads(body)), (200, {"id": ADA, "username": "ada", "name": "Ada L"}))
         self.assertEqual(fetch(self.base + "/auth/osai/identity", headers={"Authorization": "Bearer " + ticket})[0], 401)
+        # Token exchange, profile and logout all name the adapter (the provider's edge refuses urllib's default).
+        self.assertEqual(FakeMattermost.agents, {"OSAIDefense-RocketChat-SSO/1.0"})
 
     def test_reserved_and_deleted_accounts_never_sign_in(self):
         for change in ({"username": "rocket.cat"}, {"delete_at": 1}):

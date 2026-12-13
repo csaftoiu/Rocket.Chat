@@ -37,6 +37,7 @@ RESERVED_USERS = {"rcadmin", "rocket.cat", "osai-sync"}
 # The page a sign-in trip returns to stays in the tab that made the trip (sessionStorage), never in a cookie that
 # other tabs share: session.js takes it once at Rocket.Chat's OAuth landing, at most this long after the trip began.
 RETURN_KEY = "osai.return"
+USER_AGENT = "OSAIDefense-RocketChat-SSO/1.0"  # every request this adapter makes (Mattermost and the connection proxy)
 # Pages never remembered (session.js refuses them too, with the same patterns): sign-in, API and transport paths,
 # the public reader, and any page carrying a login or session credential. Dot segments are refused outright.
 REFUSED_PATH = re.compile(
@@ -153,7 +154,8 @@ class Adapter(ThreadingHTTPServer):
                           int(os.environ["OSAI_ROCKET_ADAPTER_PORT"])), Handler)
 
     def fetch_json(self, url, headers, data=None, method=None, missing=()):
-        headers = {"Accept": "application/json", **headers}
+        # Names this client truthfully: the provider's edge refuses urllib's default identifier (Cloudflare 1010).
+        headers = {"Accept": "application/json", "User-Agent": USER_AGENT, **headers}
         if isinstance(data, dict):
             data = urlencode(data).encode()
             headers["Content-Type"] = "application/x-www-form-urlencoded"
@@ -271,7 +273,8 @@ class Adapter(ThreadingHTTPServer):
                 since = cursor
                 self.ready.set()
             except (OSError, ValueError, KeyError, TypeError) as error:
-                print(f"Mattermost profile feed failed ({type(error).__name__})", file=sys.stderr)
+                status = f" {error.code}" if isinstance(error, HTTPError) else ""  # the status only, never the body
+                print(f"Mattermost profile feed failed ({type(error).__name__}{status})", file=sys.stderr)
             time.sleep(FEED_SECONDS)
 
 
