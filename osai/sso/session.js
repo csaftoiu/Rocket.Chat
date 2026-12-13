@@ -31,8 +31,6 @@
           document.cookie = 'osai_return=; Max-Age=0; Path=/; Secure; SameSite=Lax';
           localStorage.setItem('osai.s', hint);
           const target = new URL(decodeURIComponent(back), location.href);
-          // A fragment cannot reach the server inside `return`; the browser carried it across the redirects instead.
-          if (!target.hash && location.hash) target.hash = location.hash;
           if (target.origin === location.origin && target.href !== location.href) {
             // Rocket.Chat's own navigate(): its router follows this event, so no second application load.
             const state = { path: target.pathname + target.search + target.hash };

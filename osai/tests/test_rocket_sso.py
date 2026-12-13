@@ -148,9 +148,15 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual((status, shared.netloc, shared.path), (302, "auth.osaid.io", "/sso/signin"))
         login = parse_qs(shared.query)["return"][0]
         self.assertEqual(parse_qs(urlsplit(login).query)["return"][0], page)
-        status, headers, _ = fetch(f"{self.base}/auth/osai/login?" + urlencode({"return": page}))
-        self.assertEqual((status, headers["Location"]), (302, "/oauth/osai"))
+        status, headers, body = fetch(f"{self.base}/auth/osai/login?" + urlencode({"return": page + "<"}))
+        body = body.decode()
+        self.assertEqual(status, 200)
+        self.assertIn('location.replace("/oauth/osai")', body)
+        self.assertIn("location.hash", body)  # the fragment only the browser holds joins the remembered page
+        self.assertNotIn("<\"", body)
         self.assertTrue(headers["Set-Cookie"].startswith("osai_return=https%3A%2F%2Fchat.osaid.io%2Fchannel"))
+        body = fetch(f"{self.base}/auth/osai/login?" + urlencode({"return": page + "#m1"}))[2].decode()
+        self.assertNotIn("location.hash", body)
         third = fetch(f"{self.base}/auth/osai/login?" + urlencode({"return": page}), headers={"Cookie": "osai_trip=2"})
         self.assertEqual(third[0], 403)
         for bad in ("https://evil.example/", "https://forum.osaid.io/", ORIGIN + "\\x", "https://u@chat.osaid.io/"):

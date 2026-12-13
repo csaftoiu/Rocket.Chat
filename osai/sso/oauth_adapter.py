@@ -326,9 +326,18 @@ class Handler(BaseHTTPRequestHandler):
                         "<p>Rocket.Chat could not complete your OSAI Defense sign-in. "
                         f'<a href="{retry.replace("&", "&amp;")}">Sign in again</a></p>'))
                     return
-                self.reply(302, location="/oauth/osai", cookies=(
+                # A fragment never reaches a server, and Rocket.Chat's own login drops the one the browser carries
+                # across redirects; this page (nothing painted) adds it to the remembered page before continuing.
+                carry = ("" if "#" in destination else
+                         f"if(location.hash)document.cookie={json.dumps(RETURN_COOKIE + '=')}+encodeURIComponent("
+                         f"{json.dumps(destination)}+location.hash)+{json.dumps('; Max-Age=300' + self.COOKIE_FLAGS)};"
+                         ).replace("<", "\\u003c")
+                self.reply(200, cookies=(
                     f"{RETURN_COOKIE}={quote(destination, safe='')}; Max-Age=300{self.COOKIE_FLAGS}",
-                    f"{TRIP_COOKIE}={'2' if trips == '1' else '1'}; Max-Age=60{self.COOKIE_FLAGS}"))
+                    f"{TRIP_COOKIE}={'2' if trips == '1' else '1'}; Max-Age=60{self.COOKIE_FLAGS}"),
+                    html=('<!doctype html><meta charset="utf-8"><meta name="color-scheme" content="light dark">'
+                          f'<script>{carry}location.replace("/oauth/osai")</script>'
+                          '<noscript><meta http-equiv="refresh" content="0;url=/oauth/osai"></noscript>'))
             elif target.path == "/auth/osai/authorize":
                 params = parameters(target.query, ("response_type", "client_id", "redirect_uri", "state"),
                                     ("code_challenge", "code_challenge_method", "scope", "prompt"))
