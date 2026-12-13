@@ -32,7 +32,9 @@ from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 RESERVED_USERS = {"rcadmin", "rocket.cat", "osai-sync"}
-RETURN_COOKIE = "osai_return"
+# The page a sign-in trip returns to stays in the tab that made the trip (sessionStorage), never in a cookie that
+# other tabs share: session.js takes it once at Rocket.Chat's OAuth landing, at most this long after the trip began.
+RETURN_KEY = "osai.return"
 TRIP_COOKIE = "osai_trip"
 PENDING_COOKIE = "__Host-osai_pending"
 GATE_COOKIE = "__Host-osai_gate"
@@ -313,11 +315,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.gate(jar)
             elif target.path == "/auth/osai/signin":
                 # The one shared sign-in page, which comes back through /auth/osai/login to the exact page.
-                query = parameters(target.query, ("return",), ("fragment",)) if target.query else {}
-                destination = self.return_target(query.get("return", ""))
-                back = {"return": destination}
-                if query.get("fragment") == "browser":
-                    back["fragment"] = "browser"  # a refused page load's fragment, which the redirects carry
+                query = parameters(target.query, (), ("return", "fragment", "continue")) if target.query else {}
+                if query.get("continue") == "1":
+                    back = {"continue": "1"}  # the same trip again: the tab keeps the page it began from
+                else:
+                    back = {"return": self.return_target(query.get("return", ""))}
+                    if query.get("fragment") == "browser":
+                        back["fragment"] = "browser"  # a refused page load's fragment, which the redirects carry
                 login = f"{server.origin}/auth/osai/login?" + urlencode(back)
                 self.reply(302, location=f"{server.auth}/sso/signin?" + urlencode({"return": login}),
                            cookies=(f"{TRIP_COOKIE}=; Max-Age=0{self.COOKIE_FLAGS}",))
@@ -331,37 +335,38 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(302, location=f"{server.auth}/sso/signout?" + urlencode({"return": destination}),
                            cookies=(f"{GATE_COOKIE}=; Max-Age=0; HttpOnly{self.COOKIE_FLAGS}",))
             elif target.path == "/auth/osai/required":
-                # Mattermost answered prompt=none with login_required: show the shared sign-in, then come back.
-                destination = self.return_target(unquote(jar.get(RETURN_COOKIE, "")))
-                login = f"{server.origin}/auth/osai/login?" + urlencode({"return": destination})
+                # Mattermost answered prompt=none with login_required: show the shared sign-in, then continue this
+                # tab's trip (its page stays as remembered).
+                login = f"{server.origin}/auth/osai/login?continue=1"
                 self.reply(302, location=f"{server.auth}/sso/signin?" + urlencode({"return": login}),
                            cookies=(f"{TRIP_COOKIE}=; Max-Age=0{self.COOKIE_FLAGS}",))
             elif target.path == "/auth/osai/login":
-                # Remember the page for the logged-in script, then run Rocket.Chat's own OAuth login. At most two
-                # automatic trips a minute: a third means sign-in cannot complete, and it never loops.
-                query = parameters(target.query, ("return",), ("fragment",)) if target.query else {}
-                destination = self.return_target(query.get("return", ""))
+                # Remember the page in this tab for the logged-in script, then run Rocket.Chat's own OAuth login. At
+                # most two automatic trips a minute: a third means sign-in cannot complete, and it never loops.
+                query = parameters(target.query, (), ("return", "fragment", "continue")) if target.query else {}
+                again = query.get("continue") == "1"
+                destination = None if again else self.return_target(query.get("return", ""))
                 trips = jar.get(TRIP_COOKIE)
                 if trips == "2":
-                    retry = "/auth/osai/signin?" + urlencode({"return": destination})
+                    retry = "/auth/osai/signin?" + urlencode({"continue": "1"} if again else {"return": destination})
                     self.reply(403, html=(
                         '<!doctype html><meta charset="utf-8"><title>Sign-in incomplete</title>'
                         "<p>Rocket.Chat could not complete your OSAI Defense sign-in. "
                         f'<a href="{retry.replace("&", "&amp;")}">Sign in again</a></p>'))
                     return
-                remembered = (f"{RETURN_COOKIE}={quote(destination, safe='')}; Max-Age=300{self.COOKIE_FLAGS}",
-                              f"{TRIP_COOKIE}={'2' if trips == '1' else '1'}; Max-Age=60{self.COOKIE_FLAGS}")
-                if query.get("fragment") != "browser" or "#" in destination:
-                    self.reply(302, location="/oauth/osai", cookies=remembered)
-                    return
-                # A refused page load may carry a fragment only the browser holds, and Rocket.Chat's own login drops
-                # it: this page (nothing painted) adds it to the remembered page before continuing.
-                carry = (f"if(location.hash)document.cookie={json.dumps(RETURN_COOKIE + '=')}+encodeURIComponent("
-                         f"{json.dumps(destination)}+location.hash)+{json.dumps('; Max-Age=300' + self.COOKIE_FLAGS)};"
-                         ).replace("<", "\\u003c")
-                self.reply(200, cookies=remembered, html=(
+                counted = (f"{TRIP_COOKIE}={'2' if trips == '1' else '1'}; Max-Age=60{self.COOKIE_FLAGS}",)
+                # Every trip passes this page (nothing painted). A refused page load may carry a fragment only the
+                # browser holds, which Rocket.Chat's own login drops: it joins the remembered page here.
+                remember = ""
+                if not again:
+                    hash_too = query.get("fragment") == "browser" and "#" not in destination
+                    page = json.dumps(destination) + ("+location.hash" if hash_too else "")
+                    remember = (f"try{{sessionStorage.setItem({json.dumps(RETURN_KEY)},JSON.stringify("
+                                f"{{to:{page},at:Date.now()}}))}}catch(e){{}}")
+                carry = (remember + 'location.replace("/oauth/osai")').replace("<", "\\u003c")
+                self.reply(200, cookies=counted, html=(
                     '<!doctype html><meta charset="utf-8"><meta name="color-scheme" content="light dark">'
-                    f'<script>{carry}location.replace("/oauth/osai")</script>'
+                    f'<script>{carry}</script>'
                     '<noscript><meta http-equiv="refresh" content="0;url=/oauth/osai"></noscript>'))
             elif target.path == "/auth/osai/authorize":
                 params = parameters(target.query, ("response_type", "client_id", "redirect_uri", "state"),

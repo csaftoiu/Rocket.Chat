@@ -17,10 +17,10 @@
   // the gate with it, and the gate binds Rocket.Chat's login to the provider user of that sign-in.
   let confirmed = hint();
   let busy = false;
-  // The page a sign-in trip started from (osai_return, remembered by the adapter) belongs to the tab that made the
-  // trip: the one whose document Rocket.Chat's OAuth login opened (/home?loginCode=…, still this document's navigation
-  // entry after Rocket.Chat replaces the address). It is taken once, by the first confirmed check after the login;
-  // other tabs, and this tab later, never take another trip's page.
+  // The page a sign-in trip started from: the adapter's /auth/osai/login page keeps it in the tab that made the trip
+  // (sessionStorage osai.return, at most 300 s). Taken once, removed before use, by the first confirmed check after
+  // the login, and only in the document Rocket.Chat's OAuth login opened (/home?loginCode=…, still this document's
+  // navigation entry after Rocket.Chat replaces the address). Anything else, or nothing, stays on /home.
   let landing = (() => {
     try {
       const opened = new URL(performance.getEntriesByType('navigation')[0].name);
@@ -34,9 +34,8 @@
   const trip = { landed: landing, taken: false, found: false, accepted: false, routed: false };
   const refusedPath = /^\/(?:auth|oauth|_oauth|api|sockjs|websocket|__meteor__|file-upload|avatar|public)(?:[/?#]|$)/i;
   const refusedParameter = /^(?:loginCode|loginClient|resumeToken|rc_token|rc_uid)$/i;
-  const returnPath = (value) => {
+  const returnPath = (raw) => {
     try {
-      const raw = decodeURIComponent(value);
       const target = new URL(raw, location.href);
       const path = target.pathname + target.search + target.hash;
       const safe = raw.length <= 2048 && !/[\s\\\u0000-\u001f\u007f]/.test(raw) && target.origin === location.origin
@@ -88,10 +87,17 @@
           if (landing && meteor()?.userId?.()) {
             // Finish this tab's sign-in trip on the exact page it started from (once; cleared before it is read).
             landing = false;
-            const back = cookie('osai_return');
-            document.cookie = 'osai_return=; Max-Age=0; Path=/; Secure; SameSite=Lax';
-            const path = back === undefined ? undefined : returnPath(back);
-            Object.assign(trip, { taken: true, found: back !== undefined, accepted: path !== undefined });
+            let back;
+            try {
+              const saved = sessionStorage.getItem('osai.return');
+              sessionStorage.removeItem('osai.return');
+              back = JSON.parse(saved);
+            } catch {
+              back = undefined; // storage unavailable or unreadable: /home, as Rocket.Chat chose
+            }
+            const fresh = typeof back?.to === 'string' && Date.now() - back.at <= 300000 && Date.now() >= back.at;
+            const path = fresh ? returnPath(back.to) : undefined;
+            Object.assign(trip, { taken: true, found: Boolean(back), accepted: path !== undefined });
             if (path !== undefined && path !== location.pathname + location.search + location.hash) {
               trip.routed = true;
               // Rocket.Chat's own navigate(): its router follows this event, so no second application load.

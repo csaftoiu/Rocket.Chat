@@ -98,9 +98,10 @@ server-side for the OAuth token and identity steps; the pod resolves that name t
 With `RocketOrigin` still empty:
 
 - `https://<rocket-origin>/` and `/public/` load signed out; `/api/info` answers.
-- `/auth/osai/login?return=https://<rocket-origin>/home` answers 302 to `/oauth/osai` (Rocket.Chat's own OAuth start).
-  With `&fragment=browser` (only the gate's refusal of a page load adds it) it answers 200 with a page that paints
-  nothing, adds the browser's `#fragment` to the remembered page and continues to `/oauth/osai`.
+- `/auth/osai/login?return=https://<rocket-origin>/home` answers 200 (no-store) with a page that paints nothing,
+  remembers the return page in this tab only (`sessionStorage` `osai.return`, with `&fragment=browser` plus the
+  browser's `#fragment`) and continues to `/oauth/osai` (Rocket.Chat's own OAuth start). With `?continue=1` (Mattermost's
+  sign-in continuation) it continues without touching the remembered page.
 - `/auth/osai/signin?return=https://<rocket-origin>/home` answers 302 to `<auth-origin>/sso/signin` (with
   `&fragment=browser` it comes back through the login page above).
 - `/auth/osai/signout?return=https://<rocket-origin>/home` answers 302 to `<auth-origin>/sso/signout`.
@@ -129,8 +130,11 @@ username). `rcadmin`, `rocket.cat` and `osai-sync` can never be signed into or r
 `/auth/osai/signin`, `/auth/osai/login` and `/auth/osai/signout` are the sign-in and sign-out trip endpoints; the
 shared bar (`sso/session.js`) and the stock login scripts in `sso/custom-script-*.js` send the native Rocket.Chat
 buttons through them. Every trip returns to the exact page, query and `#fragment`: the fragment travels inside
-`return` when a script builds the link, and the login page above adds it when the browser alone holds it. After
-sign-in the page script moves to that page inside the app (Rocket.Chat's router), without a second page load.
+`return` when a script builds the link, and the login page above adds it when the browser alone holds it. That page
+keeps the return in the tab that started the trip (at most 300 s), so tabs signing in at once each come back to
+their own page. After sign-in the page script, only in the document Rocket.Chat's login opened (`/home?loginCode=…`),
+removes it and moves to that page inside the app (Rocket.Chat's router), without a second page load; anything
+missing, stale or unsafe stays on `/home`.
 
 ## Provider gate (Cloudflare deployment)
 

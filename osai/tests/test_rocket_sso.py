@@ -148,21 +148,31 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual((status, shared.netloc, shared.path), (302, "auth.osaid.io", "/sso/signin"))
         login = parse_qs(shared.query)["return"][0]
         self.assertEqual(parse_qs(urlsplit(login).query)["return"][0], page)
-        status, headers, _ = fetch(f"{self.base}/auth/osai/login?" + urlencode({"return": page}))
-        self.assertEqual((status, headers["Location"]), (302, "/oauth/osai"))
-        self.assertTrue(headers["Set-Cookie"].startswith("osai_return=https%3A%2F%2Fchat.osaid.io%2Fchannel"))
-        # A refused page load: a fragment only the browser holds joins the remembered page.
-        status, headers, body = fetch(f"{self.base}/auth/osai/login?"
-                                      + urlencode({"return": page + "<", "fragment": "browser"}))
+        # The page is remembered in the tab (sessionStorage), never in a cookie other tabs share.
+        status, headers, body = fetch(f"{self.base}/auth/osai/login?" + urlencode({"return": page}))
         body = body.decode()
-        self.assertEqual(status, 200)
-        self.assertIn("location.hash", body)
+        self.assertEqual((status, headers["Set-Cookie"].split("=")[0], headers["Cache-Control"]), (200, "osai_trip", "no-store"))
+        self.assertIn('sessionStorage.setItem("osai.return",JSON.stringify({to:"' + page + '",at:Date.now()}))', body)
         self.assertIn('location.replace("/oauth/osai")', body)
+        # A refused page load: a fragment only the browser holds joins the remembered page.
+        body = fetch(f"{self.base}/auth/osai/login?" + urlencode({"return": page + "<", "fragment": "browser"}))[2].decode()
+        self.assertIn('+location.hash', body)
         self.assertNotIn("<\"", body)
-        status = fetch(f"{self.base}/auth/osai/login?" + urlencode({"return": page + "#m1", "fragment": "browser"}))[0]
-        self.assertEqual(status, 302)
+        body = fetch(f"{self.base}/auth/osai/login?" + urlencode({"return": page + "#m1", "fragment": "browser"}))[2]
+        self.assertNotIn(b"location.hash", body)
+        # Mattermost's login_required continues the same trip: the tab keeps its page.
+        status, headers, _ = fetch(f"{self.base}/auth/osai/required")
+        login = parse_qs(urlsplit(headers["Location"]).query)["return"][0]
+        self.assertEqual(login, ORIGIN + "/auth/osai/login?continue=1")
+        body = fetch(f"{self.base}/auth/osai/login?continue=1")[2].decode()
+        self.assertNotIn("sessionStorage", body)
+        self.assertIn('location.replace("/oauth/osai")', body)
         third = fetch(f"{self.base}/auth/osai/login?" + urlencode({"return": page}), headers={"Cookie": "osai_trip=2"})
         self.assertEqual(third[0], 403)
+        again = fetch(f"{self.base}/auth/osai/login?continue=1", headers={"Cookie": "osai_trip=2"})[2].decode()
+        self.assertIn('href="/auth/osai/signin?continue=1"', again)
+        status, headers, _ = fetch(f"{self.base}/auth/osai/signin?continue=1")
+        self.assertEqual(parse_qs(urlsplit(headers["Location"]).query)["return"][0], ORIGIN + "/auth/osai/login?continue=1")
         for bad in ("https://evil.example/", "https://forum.osaid.io/", ORIGIN + "\\x", "https://u@chat.osaid.io/"):
             self.assertEqual(fetch(f"{self.base}/auth/osai/login?" + urlencode({"return": bad}))[0], 401)
 
