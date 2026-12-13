@@ -46,6 +46,40 @@ TLS flags and any setting that disables TLS from the Mongo URLs. Each advertised
 replica member must be reachable and match its server certificate. Missing or invalid TLS bindings stop the hosted
 container from starting.
 
+### Private Mongo transport
+
+The hosted image runs official cloudflared 2026.12.0, pinned by SHA-256.
+Supply the exact dedicated Access hostname as `OSAI_MONGO_ACCESS_HOSTNAME`
+and its service-token pair as `OSAI_MONGO_ACCESS_CLIENT_ID` and
+`OSAI_MONGO_ACCESS_CLIENT_SECRET`. Apply a Service Auth policy for that
+specific token. Verify strict service-token authentication is already enabled.
+Do not enable a browser login policy on this Access application.
+
+The token enters only the cloudflared child environment. The process has an
+empty search path, an ephemeral home, and no console output. It listens on
+`127.0.0.1:27018` inside the container. The outbound connector reaches the
+dedicated Mongo origin on its own loopback. Keep the public Worker ingress
+limited to its existing HTTP port. Configure all three Mongo URLs with
+`mongodb://` and the single seed `localhost:27018`, and configure the replica
+to advertise that same address. Its certificate must verify for `localhost`.
+The Mongo drivers still perform mutual TLS inside the Access stream.
+
+Startup requires a scoped Mongo read and checks the advertised replica
+address before starting the application. Each client owns its Mongo
+connections and reconnects after a stream drops. If cloudflared exits, the
+launcher stops its whole process group and the application processes.
+The next Worker request starts a fresh container. Credential rotation
+requires stopping the old container so the new process reads the new bindings.
+
+Before activation, test service-token success and denial against the approved
+isolated origin, verify that strict Mongo TLS rejects missing or invalid client
+certificates, and measure driver recovery and change-stream delivery after an
+idle interval, connector restart and client restart. A listening local socket
+proves only that the client bound the port. Cloudflare's published TCP
+transport runs over WebSockets and may drop persistent connections.
+See [Cloudflare TCP protocol guidance](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/routing-to-tunnel/protocols/)
+and [service-token authentication](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/).
+
 Stock Rocket proxies protected uploads. The signed-out reader opens an object
 only after it verifies that the attachment belongs to the requested visible
 message in a public room, and repeats the check before sending bytes. Keep

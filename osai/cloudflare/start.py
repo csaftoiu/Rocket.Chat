@@ -1,15 +1,18 @@
-"""Supervise the four processes without sharing their credentials."""
+"""Supervise Rocket and its support processes without sharing their credentials."""
 import os
+import re
 import signal
 import ssl
 import subprocess
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 BASE = Path("/opt/osai")
+MONGO_ADDRESS = "localhost:27018"
 MONGO_CLIENTS = {
     "MONGO_URL": "OSAI_ROCKET_MONGO_TLS_CLIENT_PEM",
     "OSAI_ADAPTER_MONGO_URL": "OSAI_ADAPTER_MONGO_TLS_CLIENT_PEM",
@@ -32,18 +35,21 @@ def required(names):
 
 def mongo_tls_uri(uri, ca_path, client_path):
     target = urlsplit(uri)
-    if target.scheme not in {"mongodb", "mongodb+srv"} or not target.netloc or target.fragment:
+    if target.scheme != "mongodb" or target.netloc.rsplit("@", 1)[-1] != MONGO_ADDRESS or target.fragment:
         raise ValueError("Invalid Mongo connection")
     options = []
     for key, value in parse_qsl(target.query, keep_blank_values=True, strict_parsing=True):
         normalized = key.casefold()
-        if normalized in UNSUPPORTED_TLS_OPTIONS:
+        if normalized == "directconnection" or normalized in UNSUPPORTED_TLS_OPTIONS:
             raise ValueError("Unsupported Mongo TLS URI option")
         if normalized in {"tls", "ssl"}:
             if value.casefold() != "true":
                 raise ValueError("Mongo TLS must be enabled")
         else:
             options.append((key, value))
+    replica_sets = [value for key, value in options if key.casefold() == "replicaset"]
+    if len(replica_sets) != 1 or not replica_sets[0]:
+        raise ValueError("A Mongo replica set is required")
     options.extend((("tls", "true"), ("tlsCAFile", ca_path), ("tlsCertificateKeyFile", client_path)))
     return urlunsplit(target._replace(query=urlencode(options)))
 
@@ -72,7 +78,53 @@ def configure_mongo_tls(directory):
     return uris
 
 
-def start(mongo):
+def access_client(directory):
+    bindings = required("OSAI_MONGO_ACCESS_HOSTNAME OSAI_MONGO_ACCESS_CLIENT_ID OSAI_MONGO_ACCESS_CLIENT_SECRET")
+    hostname = bindings["OSAI_MONGO_ACCESS_HOSTNAME"]
+    if len(hostname) > 253 or not re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*", hostname):
+        raise ValueError("Invalid Mongo Access hostname")
+    argv = ["/usr/local/bin/cloudflared", "access", "tcp", "--hostname", hostname,
+            "--url", "127.0.0.1:27018", "--loglevel", "disabled"]
+    env = {
+        "HOME": str(directory), "PATH": "", "BROWSER": "/bin/false",
+        "TUNNEL_SERVICE_TOKEN_ID": bindings["OSAI_MONGO_ACCESS_CLIENT_ID"],
+        "TUNNEL_SERVICE_TOKEN_SECRET": bindings["OSAI_MONGO_ACCESS_CLIENT_SECRET"],
+    }
+    return subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def check_mongo_route(uri):
+    from pymongo import MongoClient
+    from pymongo.errors import PyMongoError
+
+    try:
+        # Validate discovery before allowing any application client to follow it.
+        with MongoClient(uri, connect=False, directConnection=True, timeoutMS=15000) as client:
+            info = client.admin.command("hello")
+            client.get_default_database().users.find_one({}, {"_id": 1})
+    except PyMongoError:
+        raise ValueError("Private Mongo connection was not ready") from None
+    if (info.get("hosts") != [MONGO_ADDRESS] or info.get("me") != MONGO_ADDRESS
+            or info.get("primary") != MONGO_ADDRESS or info.get("passives") or info.get("arbiters")):
+        raise ValueError("Mongo replica does not advertise the private loopback endpoint")
+
+
+def stop_children(children):
+    for child in children:
+        with suppress(ProcessLookupError):
+            os.killpg(child.pid, signal.SIGTERM)
+    deadline = time.monotonic() + 8
+    for child in children:
+        with suppress(subprocess.TimeoutExpired):
+            child.wait(timeout=max(0, deadline - time.monotonic()))
+    for child in children:
+        with suppress(ProcessLookupError):
+            os.killpg(child.pid, signal.SIGKILL)
+        child.wait()
+
+
+def start(mongo, directory):
     public = {}
     for file in ("common.env", "sso.env", "osaid.env"):
         for line in (BASE / "settings" / file).read_text().splitlines():
@@ -141,26 +193,23 @@ def start(mongo):
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     try:
-        children.extend(subprocess.Popen(argv, env=environment) for argv, environment in commands)
+        tunnel = access_client(directory)
+        children.append(tunnel)
+        check_mongo_route(mongo["MONGO_URL"])
+        if tunnel.poll() is not None:
+            return 1
+        for argv, environment in commands:
+            children.append(subprocess.Popen(argv, env=environment, start_new_session=True))
         while all(child.poll() is None for child in children):
             time.sleep(0.25)
         return 1
     finally:
-        for child in children:
-            if child.poll() is None:
-                child.terminate()
-        deadline = time.monotonic() + 8
-        for child in children:
-            try:
-                child.wait(timeout=max(0, deadline - time.monotonic()))
-            except subprocess.TimeoutExpired:
-                child.kill()
-                child.wait()
+        stop_children(children)
 
 
 if __name__ == "__main__":
     try:
         with TemporaryDirectory(prefix="osai-mongo-") as directory:
-            sys.exit(start(configure_mongo_tls(Path(directory))))
+            sys.exit(start(configure_mongo_tls(Path(directory)), Path(directory)))
     except (ValueError, KeyError, OSError):
         sys.exit("Missing or invalid Rocket runtime configuration")
