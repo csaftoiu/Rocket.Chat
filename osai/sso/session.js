@@ -17,6 +17,34 @@
   // the gate with it, and the gate binds Rocket.Chat's login to the provider user of that sign-in.
   let confirmed = hint();
   let busy = false;
+  // The page a sign-in trip started from (osai_return, remembered by the adapter) belongs to the tab that made the
+  // trip: the one whose document Rocket.Chat's OAuth login opened (/home?loginCode=…, still this document's navigation
+  // entry after Rocket.Chat replaces the address). It is taken once, by the first confirmed check after the login;
+  // other tabs, and this tab later, never take another trip's page.
+  let landing = (() => {
+    try {
+      return new URL(performance.getEntriesByType('navigation')[0].name).searchParams.has('loginCode');
+    } catch {
+      return false;
+    }
+  })();
+  // What happened to it, as booleans only (window.osaiRocketSession.trip), for checks.
+  const trip = { landed: landing, taken: false, found: false, accepted: false, routed: false };
+  const refusedPath = /^\/(?:auth|oauth|_oauth|api|sockjs|websocket|__meteor__|file-upload|avatar|public)(?:[/?#]|$)/i;
+  const refusedParameter = /^(?:loginCode|loginClient|resumeToken|rc_token|rc_uid)$/i;
+  const returnPath = (value) => {
+    try {
+      const raw = decodeURIComponent(value);
+      const target = new URL(raw, location.href);
+      const path = target.pathname + target.search + target.hash;
+      const safe = raw.length <= 2048 && !/[\s\\\u0000-\u001f\u007f]/.test(raw) && target.origin === location.origin
+        && !target.username && !target.password && path.startsWith('/') && !path.startsWith('//')
+        && !refusedPath.test(target.pathname) && ![...target.searchParams.keys()].some((k) => refusedParameter.test(k));
+      return safe ? path : undefined;
+    } catch {
+      return undefined;
+    }
+  };
 
   const status = async () => {
     const response = await fetch(`${chat}/sso/v2/session`, { credentials: 'include', cache: 'no-store' });
@@ -55,15 +83,18 @@
     try {
       if (userId()) {
         if (seen === confirmed) {
-          const back = cookie('osai_return');
-          if (back !== undefined) {
-            // Finish this tab's sign-in trip on the exact page it started from (same origin only).
+          if (landing && meteor()?.userId?.()) {
+            // Finish this tab's sign-in trip on the exact page it started from (once; cleared before it is read).
+            landing = false;
+            const back = cookie('osai_return');
             document.cookie = 'osai_return=; Max-Age=0; Path=/; Secure; SameSite=Lax';
-            const target = new URL(decodeURIComponent(back), location.href);
-            if (target.origin === location.origin && target.href !== location.href) {
+            const path = back === undefined ? undefined : returnPath(back);
+            Object.assign(trip, { taken: true, found: back !== undefined, accepted: path !== undefined });
+            if (path !== undefined && path !== location.pathname + location.search + location.hash) {
+              trip.routed = true;
               // Rocket.Chat's own navigate(): its router follows this event, so no second application load.
-              const state = { path: target.pathname + target.search + target.hash };
-              history.replaceState(state, '', state.path);
+              const state = { path };
+              history.replaceState(state, '', path);
               dispatchEvent(new PopStateEvent('popstate', { state }));
             }
           }
@@ -173,7 +204,7 @@
   // A sign-out or sign-in elsewhere while this tab is in front, or Rocket.Chat's own sign-out: local reads only.
   setInterval(() => (userId() && hint() !== confirmed && !held ? guard() : render()), 500);
 
-  window.osaiRocketSession = { check: guard };
+  window.osaiRocketSession = { check: guard, trip };
   addEventListener('focus', guard);
   addEventListener('pageshow', guard);
   document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && guard());
