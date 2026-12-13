@@ -5,6 +5,7 @@ Description=OSAID Rocket.Chat MongoDB replica set
 Image=docker.io/mongodb/mongodb-community-server:8.0.40-ubi8@sha256:6cba94afcfcf593813ae4e2d0bdcb6b4b5884c2879f6fb0eb2f0643503c13220
 ContainerName=osaid-mongo
 Pull=never
+User=%U
 Network=none
 UserNS=keep-id
 Volume=%h/.local/share/osaid-mongo/data:/data/db:rw

@@ -7,6 +7,7 @@ After=osaid-mongo.service
 Image=docker.io/mongodb/mongodb-community-server:8.0.40-ubi8@sha256:6cba94afcfcf593813ae4e2d0bdcb6b4b5884c2879f6fb0eb2f0643503c13220
 ContainerName=osaid-mongo-connector
 Pull=never
+User=%U
 ReadOnly=true
 Pod=osaid-mongo-private.pod
 Volume=%h/.local/share/osaid-mongo/connector/cloudflared:/run/connector/cloudflared:ro
