@@ -115,10 +115,11 @@ ordinary message posting on an authorized fixture before announcing readiness.
    python3 -I osai/deploy/provision.py --profile-sync-only "http://127.0.0.1:$rocket_bootstrap_port" < "$rocket_bootstrap_env"
    ```
 
-   Stock Community reserves custom roles for paid plans. This command grants
-   the built-in `bot` role the two permissions to edit other users' profiles
-   and active status. Reserve that role for the sync account and audit its
-   assignments before launch and before adding service accounts. Keep the
+   Stock Community reserves custom roles for paid plans. Before assigning
+   profile edit permissions to the built-in `bot` role, the command verifies
+   that no other account holds it. It stops before granting permissions if the
+   role is shared, including if stock has assigned it to Rocket.Cat. Resolve
+   that prerequisite before opening shared profile synchronization. Keep the
    reserved administrator separate and verify the service account can update
    an ordinary user before enabling OAuth.
 4. Stop the loopback caller, wait for the private instance to stop, and verify

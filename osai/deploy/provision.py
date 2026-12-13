@@ -102,12 +102,30 @@ def main():
         # permissions the sync needs. The adapter only touches users it linked to a Mattermost account.
         sync_user, sync_pw = secrets["OSAI_ROCKET_SYNC_USER"], secrets["OSAI_ROCKET_SYNC_PASSWORD"]
         info = call("users.info?username=" + urllib.parse.quote(sync_user), method="GET", missing_ok=True)
+        def verify_bot_holder(expected_id, required=False):
+            result = call("roles.getUsersInRole?role=bot&count=2", method="GET")
+            holders = result.get("users")
+            total = result.get("total")
+            if not isinstance(holders, list) or type(total) is not int or total != len(holders):
+                raise SystemExit("Cannot verify all holders of the bot role")
+            if total > 1 or any(holder.get("_id") != expected_id for holder in holders):
+                raise SystemExit("The bot role is already held by another account; no profile permissions granted")
+            if required and total != 1:
+                raise SystemExit("The sync account does not hold the bot role")
+
+        sync_id = info["user"]["_id"] if info else None
+        if profile_sync_only:
+            verify_bot_holder(sync_id)
         if info:  # created on an earlier install; its password never changes (stock forbids password edits here)
-            call("users.update", {"userId": info["user"]["_id"], "data": {"roles": ["bot"], "active": True}})
+            call("users.update", {"userId": sync_id, "data": {"roles": ["bot"], "active": True}})
         else:
-            call("users.create", {"username": sync_user, "name": "OSAI profile sync", "email": f"{sync_user}@osai-sync.invalid",
-                                  "password": sync_pw, "roles": ["bot"], "verified": True, "joinDefaultChannels": False,
-                                  "requirePasswordChange": False, "sendWelcomeEmail": False})
+            created = call("users.create", {"username": sync_user, "name": "OSAI profile sync",
+                                           "email": f"{sync_user}@osai-sync.invalid", "password": sync_pw,
+                                           "roles": ["bot"], "verified": True, "joinDefaultChannels": False,
+                                           "requirePasswordChange": False, "sendWelcomeEmail": False})
+            sync_id = created["user"]["_id"]
+        if profile_sync_only:
+            verify_bot_holder(sync_id, required=True)
         perms = {p["_id"]: p["roles"] for p in call("permissions.listAll", method="GET")["update"]}
         needed = ("edit-other-user-info", "edit-other-user-active-status")
         call("permissions.update", {"permissions": [

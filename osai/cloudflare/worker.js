@@ -16,6 +16,7 @@ const bootstrapPaths = new Set([
   "GET /api/info",
   "POST /api/v1/login", "POST /api/v1/logout",
   "GET /api/v1/users.info", "POST /api/v1/users.create", "POST /api/v1/users.update",
+  "GET /api/v1/roles.getUsersInRole",
   "GET /api/v1/permissions.listAll", "POST /api/v1/permissions.update",
 ]);
 
