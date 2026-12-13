@@ -14,7 +14,8 @@ done
 
 # --pull=never requires the reviewed image to have been staged already.
 image=$(sed -n 's/^Image=//p' "$tool_dir/osaid-mongo.container")
-podman run --rm --pull=never --network=container:osaid-mongo --userns=keep-id \
+source "$tool_dir/client-network.sh"
+podman run --rm --pull=never "${client_network[@]}" \
   --user "$(id -u):$(id -g)" --memory 512m --cpus .5 \
   -v "$operator_dir:/run/operator:ro" \
   -v "$service_dir/tls/ca.pem:/run/ca.pem:ro" \

@@ -1,0 +1,25 @@
+[Unit]
+Description=Outbound Cloudflare Tunnel connector for dedicated Rocket.Chat MongoDB
+Wants=osaid-mongo.service
+After=osaid-mongo.service
+
+[Container]
+Image=docker.io/mongodb/mongodb-community-server:8.0.40-ubi8@sha256:6cba94afcfcf593813ae4e2d0bdcb6b4b5884c2879f6fb0eb2f0643503c13220
+ContainerName=osaid-mongo-connector
+Pull=never
+ReadOnly=true
+Pod=osaid-mongo-private.pod
+Volume=%h/.local/share/osaid-mongo/connector/cloudflared:/run/connector/cloudflared:ro
+Volume=%h/.local/share/osaid-mongo/connector/connector.token:/run/connector/token:ro
+Entrypoint=/run/connector/cloudflared
+Exec=tunnel --no-autoupdate --metrics 127.0.0.1:2000 --loglevel warn run --token-file /run/connector/token
+
+[Service]
+Restart=always
+RestartSec=5
+CPUQuota=50%
+MemoryMax=256M
+MemorySwapMax=0
+
+[Install]
+WantedBy=default.target

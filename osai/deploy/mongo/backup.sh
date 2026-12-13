@@ -29,7 +29,8 @@ partial=$(mktemp -- "$output_dir/.mongo-backup.XXXXXXXX")
 trap 'rm -f -- "$partial"' EXIT
 image=$(sed -n 's/^Image=//p' "$tool_dir/osaid-mongo.container")
 # The plaintext archive stays in the pipe. A failed stage leaves no backup.
-podman run --rm --pull=never --network=container:osaid-mongo --userns=keep-id \
+source "$tool_dir/client-network.sh"
+podman run --rm --pull=never "${client_network[@]}" \
   --user "$(id -u):$(id -g)" --memory 512m --cpus .5 \
   -v "$backup_dir:/run/backup:ro" -v "$service_dir/tls/ca.pem:/run/ca.pem:ro" \
   --entrypoint mongodump "$image" --host localhost --port 27018 \

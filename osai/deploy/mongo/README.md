@@ -81,3 +81,39 @@ indexes and authenticated application reads before considering a restore
 complete. Keep the decrypt key off the database host. Only the dedicated
 replica set is in scope for the full oplog-consistent dump. Validate the
 retention job and off-host restore before a real migration.
+
+## Optional outbound connector
+
+Install the units and Mongo drop-in from `outbound/` only after approval of
+the dedicated Tunnel and its Service Auth policy. The pod gives the outbound
+connector and Mongo the same private loopback. Pasta has automatic port
+forwarding disabled in both directions. Mongo still binds only to
+`127.0.0.1:27018`, the connector publishes no host port, and its metrics
+listener is private. The connector needs DNS and outbound Cloudflare Tunnel
+connectivity. No host firewall or incumbent Mongo changes are required.
+
+Before installing the connector service, stage the official linux/amd64
+cloudflared 2026.12.0 executable under the operator's mode-0700
+`~/.local/share/osaid-mongo/connector/`. Verify SHA-256
+`55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef` before
+installation. Store only the named Tunnel's runtime token as mode-0600
+`connector.token` beside it. The connector uses a read-only mount and
+`--token-file`. Keep management credentials off mgmweb. Review the
+authorized hostname and strict Service Auth before starting the connector.
+
+The remote Rocket client uses an IPv4 loopback relay at `127.0.0.1:27018`.
+The URL uses `localhost:27018`, which is also the advertised replica
+member. The Mongo server certificate must cover DNS `localhost`; retain
+the IPv4 SAN for direct local tests. The Tunnel transports the inner Mongo
+TLS bytes to the private loopback listener. Verify accepted and denied
+Access identities, correct certificate and SCRAM behavior, idle and forced
+transport recovery, and a fresh change event before hosted use.
+
+For unattended recovery, keep the backup writer credential in the host
+operator's protected scheduler context. Keep the restore reader and
+recipient GPG private key off mgmweb and Rocket, in a separate encrypted
+keyring controlled by the owner or designated restore operator. Keep an
+encrypted escrow copy independent of the bucket. Only the recipient
+public key and verified fingerprint belong on mgmweb. Rehearse a host
+reboot and independent connector/DB restart before cutover. The one member
+has no failover during host maintenance or storage loss.

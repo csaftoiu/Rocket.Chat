@@ -1,0 +1,8 @@
+[Unit]
+Description=Private Rocket.Chat MongoDB and Tunnel connector namespace
+
+[Pod]
+PodName=osaid-mongo-private
+Network=pasta:--no-map-gw,-t,none,-u,none,-T,none,-U,none
+UserNS=keep-id
+ExitPolicy=continue
