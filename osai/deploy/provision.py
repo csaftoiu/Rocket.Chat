@@ -106,9 +106,13 @@ def main():
             result = call("roles.getUsersInRole?role=bot&count=2", method="GET")
             holders = result.get("users")
             total = result.get("total")
-            if not isinstance(holders, list) or type(total) is not int or total != len(holders):
+            if not isinstance(holders, list) or type(total) is not int:
                 raise SystemExit("Cannot verify all holders of the bot role")
-            if total > 1 or any(holder.get("_id") != expected_id for holder in holders):
+            if total > 1:
+                raise SystemExit("The bot role is already held by another account; no profile permissions granted")
+            if total != len(holders):
+                raise SystemExit("Cannot verify all holders of the bot role")
+            if holders and (not expected_id or holders[0].get("_id") != expected_id):
                 raise SystemExit("The bot role is already held by another account; no profile permissions granted")
             if required and total != 1:
                 raise SystemExit("The sync account does not hold the bot role")
