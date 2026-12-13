@@ -92,30 +92,40 @@ ordinary message posting on an authorized fixture before announcing readiness.
 1. Provision empty Rocket and adapter databases with separate scoped users, a
    fresh private attachment bucket, and a Mattermost client for the exact
    canonical Rocket callback.
-2. Before attaching the canonical route, set Worker secrets
-   `OSAI_ROCKET_BOOTSTRAP_TOKEN` (at least 32 randomly generated characters),
-   `ADMIN_USERNAME`, `ADMIN_NAME`, and `ADMIN_PASS`. Use a separate username
-   and password for the sync account. Temporarily attach the canonical route
-   for the operator. With the bootstrap token configured, the Worker returns
-   404 for every request except the authenticated provisioning API calls.
-   OAuth is inaccessible and stock reporting is suppressed in the container.
-3. Run this from the release checkout with a mode-0600 file containing the
-   bootstrap token, admin username/password, and sync username/password as
-   plain `KEY=value` entries. The command creates or checks the existing sync
-   account and grants the built-in `bot` role the two permissions to edit
-   other users' profile and active status. These grants apply to that role.
-   Keep the reserved administrator separate and verify the service account
-   can update an ordinary user before enabling OAuth.
+2. Leave the target Worker without public routes or a preview hostname. Set
+   Worker secrets `OSAI_ROCKET_BOOTSTRAP_TOKEN` (at least 32 randomly generated
+   characters), `ADMIN_USERNAME` (`rcadmin`), `ADMIN_NAME`, and `ADMIN_PASS`.
+   Set `OSAI_ROCKET_SYNC_USER` to `osai-sync` and give it a separate password.
+   The adapter reserves both usernames from OAuth. The target Worker permits only
+   authenticated provisioning API calls in this mode. OAuth is inaccessible
+   and stock reporting is suppressed in the container.
+3. Start the operator caller in your release checkout. It listens only on
+   loopback and uses a remote service binding to the route-free target Worker.
+   Keep the caller local and stop it after provisioning.
 
    ```sh
-   python3 -I osai/deploy/provision.py --profile-sync-only https://chat.osaid.io < "$rocket_bootstrap_env"
+   wrangler dev --config osai/cloudflare/bootstrap/wrangler.jsonc --ip 127.0.0.1 --port 0 --inspector-port 0 --show-interactive-dev-session=false
    ```
 
-4. Detach the route and wait for the private instance to stop. Verify shutdown
-   before removing the bootstrap token and the three admin secrets. This
-   scheduling policy can retain an already-running container across Worker
-   updates. Start a fresh public-mode container before admitting users so the
-   private bootstrap environment is gone.
+   Use the allocated port and a mode-0600 file containing the bootstrap token,
+   admin username/password, and sync username/password as plain `KEY=value`
+   entries.
+
+   ```sh
+   python3 -I osai/deploy/provision.py --profile-sync-only "http://127.0.0.1:$rocket_bootstrap_port" < "$rocket_bootstrap_env"
+   ```
+
+   Stock Community reserves custom roles for paid plans. This command grants
+   the built-in `bot` role the two permissions to edit other users' profiles
+   and active status. Reserve that role for the sync account and audit its
+   assignments before launch and before adding service accounts. Keep the
+   reserved administrator separate and verify the service account can update
+   an ordinary user before enabling OAuth.
+4. Stop the loopback caller, wait for the private instance to stop, and verify
+   shutdown before removing the bootstrap token and the three admin secrets.
+   This scheduling policy can retain an already-running container across
+   Worker updates. Start a fresh public-mode container through a separate private
+   acceptance binding before attaching the public route.
 5. The first successful login binds the active Mattermost subject to a newly
    created ordinary Rocket account. The canonical launcher disables username
    merging at bootstrap and on subsequent starts. Before admitting users,

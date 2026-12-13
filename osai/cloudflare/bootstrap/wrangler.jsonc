@@ -1,0 +1,8 @@
+{
+  "name": "osaid-rocket-private-bootstrap",
+  "main": "./caller.js",
+  "compatibility_date": "2026-12-12",
+  "workers_dev": false,
+  "preview_urls": false,
+  "services": [{ "binding": "ROCKET_SERVICE", "service": "osaid-rocket", "remote": true }]
+}
