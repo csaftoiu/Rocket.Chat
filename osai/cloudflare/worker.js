@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { readerHandoff } from "../public-reader/handoff.js";
 
 const port = 8080;
 const origin = "chat.osaid.io";
@@ -371,6 +372,18 @@ export default {
     forwarded.headers.delete("X-Forwarded-For");
     const client = request.headers.get("CF-Connecting-IP");
     if (client) forwarded.headers.set("X-Forwarded-For", client);
-    return env.ROCKET.getByName("workspace").fetch(forwarded);
+    // Members mode: the reader's page script also leads into the signed-in app (public-reader/handoff.js), without
+    // a new workspace image. Guest-only and bootstrap answers stay the image's own.
+    const handoff = modeOf(env) === "members" && request.method === "GET" && url.pathname === "/public/return.js";
+    if (handoff) forwarded.headers.set("Accept-Encoding", "identity");
+    const response = await env.ROCKET.getByName("workspace").fetch(forwarded);
+    return handoff && response.status === 200 ? withHandoff(response) : response;
   },
 };
+
+async function withHandoff(response) {
+  const headers = new Headers(response.headers);
+  headers.delete("Content-Length");
+  headers.delete("Content-Encoding");
+  return new Response(`${await response.text()}\n(${readerHandoff})();\n`, { status: 200, headers });
+}

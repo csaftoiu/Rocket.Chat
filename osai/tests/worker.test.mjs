@@ -8,7 +8,8 @@ import test from "node:test";
 // worker.js imports the Workers runtime; a stub base class is enough for its default fetch handler.
 const source = (await readFile(new URL("../cloudflare/worker.js", import.meta.url), "utf8"))
   .replace('import { DurableObject } from "cloudflare:workers";',
-    "class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }");
+    "class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }")
+  .replace('"../public-reader/handoff.js"', JSON.stringify(new URL("../public-reader/handoff.js", import.meta.url).href));
 const file = join(await mkdtemp(join(tmpdir(), "osai-worker-")), "worker.mjs");
 await writeFile(file, source);
 globalThis.scheduler = { wait: ms => new Promise(done => setTimeout(done, ms)) };
@@ -43,6 +44,23 @@ test("bootstrap and guest-only modes keep their own answers", async () => {
   assert.deepEqual([bootstrap.response.status, bootstrap.reached], [404, 0]);
   const guest = await call("/", { headers: { Cookie: "osai_s=h1" }, env: { OSAI_ROCKET_GUEST_ONLY: "true" } });
   assert.deepEqual([guest.response.status, guest.reached], [302, 0]);
+});
+
+test("members mode adds the reader handoff to the reader's page script only", async () => {
+  const script = async (env, path = "/public/return.js", init = {}) => {
+    const sent = [];
+    const ROCKET = { getByName: () => ({ fetch: async request => { sent.push(request); return new Response("served();", init); } }) };
+    const response = await worker.fetch(new Request("https://chat.osaid.io" + path, { headers: { "Accept-Encoding": "gzip" } }),
+      { ROCKET, OSAI_ROCKET_MEMBER_ACCESS: "open", ...env });
+    return { body: await response.text(), encoding: sent[0]?.headers.get("Accept-Encoding") };
+  };
+  const members = await script({});
+  assert.ok(members.body.startsWith("served();\n(function readerHandoff() {"));
+  assert.ok(members.body.endsWith("})();\n"));
+  assert.equal(members.encoding, "identity");
+  assert.deepEqual(await script({ OSAI_ROCKET_GUEST_ONLY: "true" }), { body: "served();", encoding: "gzip" });
+  assert.equal((await script({}, "/public/reader.css")).body, "served();");
+  assert.equal((await script({}, "/public/return.js", { status: 404 })).body, "served();");
 });
 
 crypto.subtle.timingSafeEqual ??= (a, b) => a.length === b.length && a.every((byte, i) => byte === b[i]); // Workers-only
