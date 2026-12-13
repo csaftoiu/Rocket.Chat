@@ -259,6 +259,9 @@ def start(mongo, directory):
             # Meteor's uws transport (glibc image from rocket-patch/image.sh); SockJS drops it.
             "OSAI_PROVIDER_IDENTITY": "required",
             "DDP_TRANSPORT": "uws",
+            # The patched server's osai token exchange and identity read go straight to the adapter (127.0.0.1:3200,
+            # above), not out through the public origin (rocket-patch/provider-identity.patch, customOAuth.ts).
+            "OSAI_ROCKET_LOOPBACK_OAUTH": "true",
             **custom_scripts(public),
         })
     if os.environ.get("OSAI_ROCKET_PRIVATE_BOOTSTRAP") == "true":
@@ -266,8 +269,10 @@ def start(mongo, directory):
         if not guest_only:
             adapter["OSAI_ROCKET_PRIVATE_BOOTSTRAP"] = "true"
             del rocket["OSAI_PROVIDER_IDENTITY"]
-    if rocket.get("OSAI_PROVIDER_IDENTITY") and b"OSAI_PROVIDER_IDENTITY" not in APP.read_bytes():
-        # Sign-in on a stock server would accept any account's token: never start it.
+    if rocket.get("OSAI_PROVIDER_IDENTITY") and not all(
+            marker in APP.read_bytes() for marker in (b"OSAI_PROVIDER_IDENTITY", b"OSAI_ROCKET_LOOPBACK_OAUTH")):
+        # Sign-in on a stock server would accept any account's token, and an older patch would send the token
+        # exchange out through the public origin: never start either.
         raise ValueError("Sign-in needs the provider-identity Rocket.Chat build")
     for name in ("ADMIN_USERNAME", "ADMIN_NAME", "ADMIN_PASS", "NODE_EXTRA_CA_CERTS"):
         if name in os.environ:

@@ -58,6 +58,52 @@ index b74ad1d..1199ffa 100644
  		if (config.rejectUnauthorized && !req.user) {
  			res.status(401).send('Unauthorized');
  			return;
+diff --git a/apps/meteor/server/lib/auth-providers/custom-oauth/customOAuth.ts b/apps/meteor/server/lib/auth-providers/custom-oauth/customOAuth.ts
+--- a/apps/meteor/server/lib/auth-providers/custom-oauth/customOAuth.ts
++++ b/apps/meteor/server/lib/auth-providers/custom-oauth/customOAuth.ts
+@@ -16,6 +16,7 @@ import { callbacks } from '../../callbacks';
+ import { notifyOnUserChange } from '../../notifyListener';
+ import { warnUnlicensedAuthService } from '../../premiumAuthDeprecation';
+ import { saveUserIdentity } from '../../users/saveUserIdentity';
++import { providerIdentityRequired } from '../../osai/providerIdentity';
+ 
+ const logger = new Logger('CustomOAuth');
+ const BeforeUpdateOrCreateUserFromExternalService = new Map<
+@@ -24,6 +25,13 @@ const BeforeUpdateOrCreateUserFromExternalService = new Map<
+ >();
+ const CustomOAuthInstances = new Map<string, CustomOAuthStrategy>();
+ 
++// OSAI Defense: on the Cloudflare launcher (OSAI_ROCKET_LOOPBACK_OAUTH=true, provider identity required) the osai
++// service's token exchange and identity read go from this server straight to the OAuth adapter in the same container,
++// never out through the public origin. The browser's authorize URL, the callback and every other check are stock.
++const osaiAdapter = 'http://127.0.0.1:3200';
++const osaiLoopback = (name: string): boolean =>
++	name === 'osai' && providerIdentityRequired() && process.env.OSAI_ROCKET_LOOPBACK_OAUTH === 'true';
++
+ export class CustomOAuthStrategy extends Strategy {
+ 	options: StrategyOptions;
+ 
+@@ -66,7 +74,7 @@ export class CustomOAuthStrategy extends Strategy {
+ 
+ 		const options: StrategyOptions = {
+ 			authorizationURL: config.serverURL + config.authorizePath,
+-			tokenURL: config.serverURL + config.tokenPath,
++			tokenURL: osaiLoopback(name) ? `${osaiAdapter}/auth/osai/token` : config.serverURL + config.tokenPath,
+ 			clientID: config.clientId,
+ 			clientSecret: config.clientSecret,
+ 			callbackURL: `${settings.get<string>('Site_Url').replace(/\/$/, '')}/_oauth/${name}`,
+@@ -104,6 +112,11 @@ export class CustomOAuthStrategy extends Strategy {
+ 			this.identityPath = this.serverURL + this.identityPath;
+ 		}
+ 
++		if (osaiLoopback(name)) {
++			this.tokenPath = `${osaiAdapter}/auth/osai/token`;
++			this.identityPath = `${osaiAdapter}/auth/osai/identity`;
++		}
++
+ 		if (this.emailPath && !isAbsoluteURL(this.emailPath)) {
+ 			this.emailPath = this.serverURL + this.emailPath;
+ 		}
 diff --git a/apps/meteor/server/lib/auth/startup.ts b/apps/meteor/server/lib/auth/startup.ts
 index b978469..a58a351 100644
 --- a/apps/meteor/server/lib/auth/startup.ts

@@ -198,7 +198,11 @@ OAuth client registered for the callback, with no extra privileges.
    8.9.2> <out>` (source to bundle), `rocket-patch/image.sh <checkout>
    <out>/bundle.tar.gz <tag>` (Rocket.Chat's Debian recipe on Debian 13, whose
    glibc the uws transport needs), then the OSAI layer
-   from `Dockerfile.identity` with `--build-arg ROCKET_IMAGE=<tag>`. The
+   from `Dockerfile.identity` with `--build-arg ROCKET_IMAGE=<tag>`. The patch
+   also sends the server's own `osai` token exchange and identity read
+   straight to the adapter at `http://127.0.0.1:3200` (the launcher sets
+   `OSAI_ROCKET_LOOPBACK_OAUTH=true`), so they never leave the container; the
+   browser's authorize URL and callback stay on the public origin. The
    launcher refuses sign-in mode on a server without the identity patch, and
    (startup stage 32) on a database without the active `rcadmin` admin from
    step 2: stock Rocket.Chat would make the first account signing in an admin.
