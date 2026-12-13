@@ -88,9 +88,10 @@ test("a started workspace records its mode and is renewed inside the 15-minute t
   assert.equal(w.storage.get("started"), `guest ${release_}`);
   assert.ok(w.alarm() - Date.now() > 9 * 60000 && w.alarm() - Date.now() <= 10 * 60000);
   const object = w.restart();
-  await object.alarm(); // a new object (deploy or eviction) answering the alarm
+  await object.alarm(); // a new object (deploy or eviction) answering the alarm: exit watch restored, then renewed
+  assert.ok(object.run, "exit watch restored");
   await object.alarm(); // and the same object again: renewed explicitly each time
-  assert.deepEqual(w.calls, ["start", "timeout 15m", "timeout 15m", "timeout 15m"], "renewed each time, nothing started");
+  assert.deepEqual(w.calls, ["start", "timeout 15m", "timeout 15m", "timeout 15m", "timeout 15m"], "nothing started");
   assert.ok(w.alarm() > Date.now());
 });
 
@@ -100,7 +101,7 @@ test("an alarm never starts a workspace that stops while it checks", async () =>
   const get = object.ctx.storage.get;
   object.ctx.storage.get = async key => { w.container.running = false; return get(key); };
   await object.alarm();
-  assert.deepEqual([w.calls, w.alarm()], [[], null]);
+  assert.deepEqual([w.calls, w.alarm(), object.run], [[], null, undefined]);
 });
 
 test("the hold clears a leftover renewal alarm when the workspace is already stopped", async () => {
