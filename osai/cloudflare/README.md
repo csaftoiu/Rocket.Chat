@@ -191,7 +191,8 @@ OAuth client registered for the callback, with no extra privileges.
    can retain a running container across Worker updates.
 4. Build the sign-in image: `rocket-patch/build.sh <Rocket.Chat checkout at
    8.9.2> <out>` (source to bundle), `rocket-patch/image.sh <checkout>
-   <out>/bundle.tar.gz <tag>` (Rocket.Chat's Debian recipe), then the OSAI layer
+   <out>/bundle.tar.gz <tag>` (Rocket.Chat's Debian recipe on Debian 13, whose
+   glibc the uws transport needs), then the OSAI layer
    from `Dockerfile.identity` with `--build-arg ROCKET_IMAGE=<tag>`. The
    launcher refuses sign-in mode on a server without the identity patch.
 5. Start a fresh sign-in container through a separate private acceptance
